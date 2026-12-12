@@ -1,0 +1,32 @@
+# An organization profile for the CLI's tests: the keys the CLI reads.
+meta: { level: org, name: example-org }
+workflow:
+  tracker: Fake tracker
+  tracker_adapter: fake
+  tracker_host: tracker.example.test
+  timezone: America/Bogota
+  states:
+    backlog: planned
+    planning: planned
+    ready: scheduled
+    executing: in_progress
+    evaluating: in_progress
+    awaiting_review: in_progress
+    internal_acceptance: in_progress
+    delivery: done
+    verdict: done
+    closure: done
+    blocked: blocked
+    cancelled: cancelled
+  blocked_counts_in_wip: true
+  require_task_before_work: true
+  require_hp_before_execution: true
+telemetry:
+  sink: fake-internal-notes
+  marker: hdf:v1
+limits:
+  wip_limit_hp: REQUIRED
+isolation:
+  host_role: specialist
+  agent_workspace: own_clone
+  agent_auth: session

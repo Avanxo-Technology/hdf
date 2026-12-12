@@ -1,0 +1,25 @@
+# Troubleshooting
+
+Start with `hdf doctor --dir <project>`: it checks the machine and the
+project, and each `FIX` line says what to do. `hdf gosite check` checks only
+the agent of the project.
+
+| Message | Cause | Fix |
+| --- | --- | --- |
+| `no adapter for the tracker "<name>"` | the organization's pack is not added, or the adapters are older than the profile | `hdf org add <pack>` or `hdf org update`; for Plane, `make install` in `hdf/cli` |
+| `plugin hdf-tools: its source is remote and it is not staged` | `hdf org add` ran before `make install` | `make install` in `hdf/cli`, then `hdf org add` again |
+| `clone ... (you need read access to it)` | no access to the pack's repository, or git has no credentials | ask your organization for access; `gh auth login` and `gh auth setup-git` |
+| `the agent's firewall has the tracker hosts ...` | the profile changed the tracker after `init` | `hdf gosite init` |
+| `compose.yml ... run hdf gosite init --force` | `.devcontainer/` in git is older than `hdf` | `hdf gosite init --force`, then commit the diff |
+| `GH_TOKEN, HDF_PLANE_TOKEN missing` (or your tracker's token) | the agent has no keys on this machine | `hdf gosite keys` ([Keys](keys.md)) |
+| `the agent has no Claude login` | `session` without a token or a login | `claude setup-token` and `hdf gosite keys`, or `hdf agent login` |
+| `remove ANTHROPIC_API_KEY` | `session` with a Console key set | `hdf gosite keys` offers to remove it |
+| `github.branches.work ... REQUIRED` | the project has not named the agent's branches | set them in `hdf/profile.yml` |
+| `only a person writes as specialist` | `hdf task move --fn specialist` with a bot token | export your own token ([New machine](new-machine.md), step 5) |
+| `no Plane token: set HDF_PLANE_TOKEN` (or your tracker's) | the shell has no token | start the terminal again after step 5 of [New machine](new-machine.md) |
+| `the hdf command is not in PATH` (Claude says it at session start) | the plugin runs, but `hdf` is not installed or not in `PATH` | [New machine](new-machine.md), step 3, then start Claude Code again |
+| `hdf: command not found` in a Claude session | Claude Code started without the `PATH` | start Claude Code from a terminal with `~/.config/hdf/bin` in `PATH` |
+| `.env ... --move-env` | the project's secrets are in the folder the agent would see | `hdf gosite init --move-env` |
+
+If something else fails, run the command again with its output and open an
+issue in this repository with it. Do not paste keys or tokens.

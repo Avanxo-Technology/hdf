@@ -1,0 +1,12 @@
+{
+  "name": "hdf-tools",
+  "version": "0.1.0",
+  "description": "Tools around the hdf CLI for any organization's HDF profile: task brief and task guard hooks, agent activity for hdf watch, and the hdf-plan skill.",
+  "author": {
+    "name": "Avanxo Technology"
+  },
+  "repository": "https://github.com/Avanxo-Technology/hdf",
+  "dependencies": [
+    "hdf"
+  ]
+}

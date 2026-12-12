@@ -1,0 +1,372 @@
+# hdf CLI
+
+Sets up agent environments for HDF projects and keeps the HDF state machine of
+tracker tasks in internal notes (`../plugins/hdf-tools/telemetry/EVENTS.md`).
+The CLI reaches the tracker only through an adapter (see Trackers).
+
+## Install
+
+```
+cd cli
+make install                 # hdf and the Linux binaries into ~/.config/hdf/bin,
+                             # the HDF plugins into ~/.config/hdf/plugins,
+                             # the tracker adapters into ~/.config/hdf/adapters
+export PATH="$HOME/.config/hdf/bin:$PATH"
+hdf org add <owner>/<repo>   # your organization's pack
+```
+
+Needs Go (see `go.mod`), Docker, git and python3.
+
+`make install` also puts the plugins of this repository's marketplace in
+`~/.config/hdf/plugins`: `hdf-tools` and the HDF core at the commit
+`.claude-plugin/marketplace.json` pins. Agent containers mount that folder
+read-only. It records this folder in `~/.config/hdf/source`, then installs the
+organization packs again (`hdf org sync`). Run `make install` again after
+updating this repository.
+
+## Organization packs
+
+```
+hdf org add <owner>/<repo> | <git URL> | <local folder>
+hdf org update [NAME]               # git pull --ff-only, then install again
+hdf org list
+hdf org remove NAME
+hdf org sync                        # install every pack again from its clone (make install runs it)
+```
+
+A pack is a git repository with `hdf-org.yml` at its root:
+
+```yaml
+name: acme                          # lowercase letters, digits and dashes
+marketplace: .claude-plugin/marketplace.json   # the default
+adapters: [adapters/jira]           # Go modules; each builds hdf-tracker-<folder>
+```
+
+`add` clones it into `~/.config/hdf/orgs/<name>` with your git credentials
+(owner/repo means GitHub over HTTPS). It copies each plugin of the pack's
+marketplace with a relative source (`./plugins/x`) to `~/.config/hdf/plugins`;
+a plugin with a remote source (the HDF core, `hdf-tools`) must be there already
+from `make install`, which wins. It builds each adapter for this machine and
+Linux arm64 and amd64 with a `go.work` that uses this CLI's module, so the
+adapter's `go.mod` requires `github.com/Avanxo-Technology/hdf/cli
+v0.0.0` with no `replace`. An adapter name that the CLI or another pack brings
+is refused. A pack that does not install leaves nothing behind.
+
+`add` and `update` build and run code from the pack's repository on this
+machine: add only packs you trust.
+
+## Doctor
+
+```
+hdf doctor [--dir .]
+```
+
+Checks this machine for HDF: `hdf` in `PATH` from `~/.config/hdf/bin`,
+Claude Code, Docker and the Linux build of `hdf` for its architecture, the
+plugins and tracker adapters that `make install` puts in `~/.config/hdf`, an
+organization pack (`hdf org add`), and
+that Claude Code has those plugins installed and enabled. In a project with
+HDF profiles it also checks the tracker adapter, the person's own tracker
+token in the shell, and `hdf gosite check`. Each failing check prints a `FIX`
+line; the command exits 1 when any check fails. It changes nothing.
+
+## Shared agent infrastructure
+
+```
+hdf infra up | down | status
+```
+
+One Mongo (`hdf-agent-mongo`) and one Redis (`hdf-agent-redis`) on the Docker
+network `hdf-agents`, for the agents of every project on this machine. They
+are separate from a developer's stack (`gosite-network`), and the network is
+internal: Mongo and Redis cannot reach the internet. Admin passwords are in
+`~/.config/hdf/infra.env` (mode 0600) and never go to an agent.
+
+Each project gets its own Mongo user (readWrite on its own database only) and
+its own Redis ACL user (its own key prefix only; `KEYS`, `FLUSHALL` and other
+dangerous commands denied). The Redis `default` user is off.
+
+## gosite projects
+
+```
+hdf gosite init   [--dir .] [--move-env] [--force] [--no-branch] [--app-port N --cms-port N]
+                  [--agent-auth session|api_key] [--name NAME [--rename]]
+hdf gosite check  [--dir .]
+hdf gosite keys   [--dir .] [--all]
+hdf gosite seed   [--dir .] --from-container gosite-mongo [--db NAME] | --file PATH
+hdf gosite remove [--dir .] [--drop-data] [--restore-env] [--drop-work]
+```
+
+The project name comes from `--name`, else from the name the checkout is
+already set up with, else from `meta.name` in `hdf/profile.yml`, else from the
+folder. `init` prefers `meta.name` over the checkout's name: when they differ
+it stops, because a new name makes a new agent stack (database users, ports,
+and the Claude login in the container's volume). `--rename` moves to the new
+name and copies the agent's keys; the old stack stays until
+`hdf gosite remove --name OLD`.
+
+`init`:
+
+1. Checks the folder is a gosite project and a git repository. When the
+   project profile has no `isolation.agent_auth`, records it there: the
+   `--agent-auth` flag, else the answer at the terminal, else the
+   organization's value. Commit `hdf/profile.yml` with the other files.
+2. `.env` in the folder: refuses unless `--move-env`. With it, `.env` moves to
+   `~/.config/gosite/<project>.env` and a link takes its place. Compose on the
+   developer's machine follows the link; inside the agent container it leads
+   nowhere.
+3. On `main` or `development`, switches to `feature/hdf-agent`.
+4. Starts the shared infrastructure and creates the project's users. Credentials
+   go to `~/.config/hdf/projects/<project>/` (`stack.env`, `agent.env`, 0600).
+5. Picks free local ports (from 8014), different from other hdf projects.
+6. Prepares the agent's workspace as the profile asks
+   (`isolation.agent_workspace`). With `own_clone` it clones the checkout once
+   into `~/.config/hdf/projects/<project>/workspace` and points its `origin`
+   at the same remote. The agent changes branches there without touching the
+   developer's checkout and never sees the developer's worktrees. With
+   `checkout` the agent works in the developer's checkout.
+7. With `isolation.host_role: specialist` (it needs `own_clone`), writes
+   `HDF_AGENT_ROLE=specialist` into the checkout's `.claude/settings.local.json`.
+   Claude sessions on this machine then run as the specialist: the core guard
+   keeps them read-only for code and infrastructure (rule 19), and
+   `hdf task move` there writes only as the specialist.
+8. Writes `.devcontainer/` (Dockerfile, compose.yml, devcontainer.json,
+   entrypoint with the firewall, Playwright MCP config). It never overwrites a
+   file that differs, unless `--force`.
+9. Writes `.devcontainer/.env` (ports and paths of this machine) and makes git
+   ignore it, `.hdf/` (activity and screenshots, shared with the container) and
+   `.claude/settings.local.json`.
+10. Runs `hdf gosite check`. At a terminal it first asks for the agent's keys
+    that are still empty (`hdf gosite keys`). Init succeeds only when the
+    agent can start.
+
+Running `init` again keeps credentials, ports, files and the agent's clone.
+
+`check` lists what keeps the agent from starting, and `hdf agent up` runs it
+before it starts the container:
+
+- the profile names the agent's branches (`github.branches.work` and `.qa` are
+  not `REQUIRED`; a value can be a pattern such as `feature/*`);
+- the tracker's adapter is installed, and `.devcontainer/.env` gives the
+  container the adapter and the tracker's hosts it names (`HDF_ADAPTERS`,
+  `HDF_TRACKER_HOSTS`; a profile that changes the tracker needs `init` again);
+- `agent.env` has the agent's keys: `GH_TOKEN`, the tracker's token (its
+  adapter names it, such as `HDF_PLANE_TOKEN`), and the
+  Claude access that `isolation.agent_auth` asks for:
+  - `session`: a Claude subscription. Either `CLAUDE_CODE_OAUTH_TOKEN` (from
+    `claude setup-token`, one per project) or a login inside the container
+    (`hdf agent login`, kept in the stack's `claude` volume). An
+    `ANTHROPIC_API_KEY` fails the check: Claude Code would use it instead of
+    the subscription and bill the Console.
+  - `api_key`: `ANTHROPIC_API_KEY` of the client's Console workspace;
+- `.devcontainer/compose.yml` mounts the agent's workspace (an older file needs
+  `init --force`), and the workspace is the one the profile asks for;
+- the host's sessions have the role the profile asks for.
+
+`hdf gosite keys` asks at the terminal for the keys that are still empty
+(`--all` for every key; Enter keeps a value), says where each one comes from,
+and never prints them:
+
+- `GH_TOKEN`: a fine-grained GitHub token, made by the person who sets up the
+  project, with the organization as owner and access only to the project's
+  repository. When that person is not an organization admin, an admin
+  approves the request.
+- the tracker's token: its adapter says where it comes from (often the
+  project's agent bot, which only a tracker administrator creates).
+- `CLAUDE_CODE_OAUTH_TOKEN` (`session`) or `ANTHROPIC_API_KEY` (`api_key`).
+
+With `session`, when `agent.env` still has an `ANTHROPIC_API_KEY`, it offers
+to remove it. Without a terminal, edit
+`~/.config/hdf/projects/<project>/agent.env` and run `hdf gosite check`.
+
+`remove` deletes the agent's clone too. It stops when the clone has
+uncommitted changes or commits on no remote branch, unless `--drop-work`.
+
+## The agent container
+
+```
+hdf agent up [--role generator|evaluator|planner]   # or open the folder in a dev container
+hdf agent shell                                      # then: hdf-claude
+hdf agent status | down
+hdf agent login                                      # isolation.agent_auth: session, without a token
+```
+
+`hdf agent login` runs `claude auth login` in a one-off agent container,
+behind the same firewall. The login stays in the stack's `claude` volume, so
+renaming the project (a new stack) needs a new login.
+
+| | |
+| --- | --- |
+| User | `agente`, no sudo, `no-new-privileges` |
+| Outbound | Anthropic, GitHub, Go modules, the tracker's hosts (from its adapter), Google Fonts and jsDelivr (so pages look as visitors see them), the profile's hosts, its own Mongo/Redis/CMS. Nothing else: no analytics hosts, no `gosite-network`, no `host.docker.internal` |
+| Project folder | the agent's own clone (`own_clone`) or the developer's checkout; `.git/hooks` read-only; the developer's `.env` is not there. `.hdf/` is the developer's, so `hdf watch` and the specialist see activity and screenshots |
+| Its site | `http://localhost:<app port>` on the developer's machine (the agent runs `go run ./cmd/server`) |
+| Its CMS | `http://localhost:<cms port>`, Cockpit on the shared Mongo, memory in a file, local storage (no MinIO) |
+| Image | `node:22-bookworm-slim` with Go, about 3 GB, built once per Go version and shared by every project. No C compiler: cgo and `go test -race` need `gcc` added to the Dockerfile |
+| Browser | headless Chromium; Playwright MCP through `hdf-claude`. Screenshots in `.hdf/screenshots/` |
+| HDF plugins | `hdf` (core rules), `hdf-tools` (task guard, session brief) and the organization packs' plugins, read-only at `/opt/hdf/plugins`, loaded by `hdf-claude`. Plain `claude` in the container does not load them |
+| Tracker | only through `hdf task` and the adapter mounted read-only at `/opt/hdf/adapters` (internal notes); the agent gets no tracker MCP, which could post public comments |
+| Go modules | `hdf agent up` fetches them before the agent starts, in a one-off container without the firewall (proxy.golang.org redirects to storage.googleapis.com, which the agent cannot reach). A module the agent adds later needs another `hdf agent up` |
+
+## Tasks
+
+```
+hdf task list
+hdf task use ABC-15                 # choose the task; warns when it has no HP
+hdf task move ready --fn specialist --hp 5 --drive D3,R2,I2,V4,E3
+hdf task move executing             # in the container, --fn comes from HDF_AGENT_ROLE
+                                    # outside it, only --fn specialist: the agents run in the container
+hdf task move --fn specialist --prev ABC-15 ABC-31 planning   # new task after a client rejection
+hdf task show ABC-15                # state, HP, time in each state (America/Bogota)
+hdf task guard                      # exit 2 when no task is chosen (PreToolUse hook)
+```
+
+`move` validates the transition (`notes` package) and the status change the
+tracker allows, writes the note (the adapter refuses when it cannot keep it
+internal), then moves the tracker status. A refused move writes nothing. A client rejection closes the task;
+the new task names the old one with `--prev` on its first note (HDF rule 24).
+`show` also lists the release events (approval, integration, deployment,
+rollback, correction) that the specialist records by hand
+(`plugins/hdf-tools/telemetry/EVENTS.md`).
+In the agent container `move` writes only as the container's role, which the
+entrypoint records in `/etc/hdf/role` (root-owned): emptying `HDF_AGENT_ROLE`
+does not let a generator write the evaluator's notes. Needs the tracker's
+token in the environment.
+
+## Trackers
+
+The profile names the tracker's adapter, and the adapter does the rest:
+
+```yaml
+workflow:
+  tracker_adapter: plane          # runs hdf-tracker-plane
+  tracker_host: api.plane.so      # the adapter's host (self-hosted Plane: its own host)
+  tracker_project_id: 9b1c…       # in the project's profile
+  tracker_options:                # the adapter's own settings
+    workspace: acme
+    bots: agent@example.com       # Plane: the agents' accounts
+telemetry:
+  sink: plane-internal-notes      # <tracker_adapter>-internal-notes
+```
+
+An adapter is a program named `hdf-tracker-<name>` that speaks
+`hdf-tracker/v1`: for each call `hdf` writes one JSON request to its stdin
+(`describe`, `whoami`, `tasks`, `find`, `notes`, `add_note`, `set_status`)
+and reads one JSON answer (`tracker/tracker.go`). `hdf` gives it only `PATH`,
+`HOME`, the proxy and certificate variables, and the one token variable it
+names in `describe`. In Go, `tracker.Serve` does the protocol; an adapter
+implements `tracker.Tracker` and passes `trackertest.Contract`.
+
+| Adapter | Where | Token |
+| --- | --- | --- |
+| `plane` | `cmd/hdf-tracker-plane` (Plane API v2; tested against a fake that follows its documentation, not against Plane itself) | `HDF_PLANE_TOKEN` |
+
+Organization packs bring other adapters (see Organization packs).
+
+`make install` builds this folder's adapters (`scripts/build-adapters.sh`:
+`cmd/hdf-tracker-*`) for this machine
+and for Linux arm64 and amd64, into `~/.config/hdf/adapters/<os>-<arch>/`
+(`HDF_ADAPTERS_DIR` overrides it).
+
+## Live view
+
+```
+hdf watch                           # open tasks, their HDF steps and what the agent does
+hdf watch --demo                    # a made-up project that moves on its own
+hdf watch --no-anim --every 60s     # no motion (also HDF_NO_ANIM=1); read the tracker each minute
+hdf watch --wall --title "Client"   # one project for an office screen (one tmux pane each)
+```
+
+One screen, updated live. On top of every view, two lines:
+
+- **Points**: the HP of the plans in progress (plans with an open task) as
+  one bar: done (closed tasks), in flow (executing and after) and to do
+  (planning, ready), with the share done and the open tasks without HP.
+- **Who's on**: the specialist with the tasks that wait for them (blocked
+  ones too), and each agent function with its tasks and running call.
+
+Three views (`tab`, `1`, `2`, `3`):
+
+- **Tasks**: a table of the open tasks with named columns (task, flow,
+  step, time in step, HP, who has it), grouped by who they wait for:
+  agents at work, waiting for a person, in planning. Beside it (or under it
+  on narrow screens), the selected task: where it is on the HDF line, what
+  happens now, the next step and who does it, time in each step, and the
+  agent's work on that task (calls per minute, running call, where its time
+  went, last calls).
+- **Board**: one column per HDF step, joined as stations on a line, each
+  with its task count and HP. A card shows the ticket, HP, title and what
+  happens now (running call, block reason, or who holds it and for how long).
+  Empty steps stay narrow. Left/right jumps to the nearest step with a task.
+  Below 14 columns per step the board becomes a list grouped by step.
+- **Agents**: the orchestration. The specialist on top and the agent
+  functions under it in flow order (planner, generator, evaluator), one row
+  each: status (working, holding, idle), tasks, running call, calls, errors,
+  last call and calls per minute; running subagents hang under their
+  function, and the last row counts the work sent back. Under it: a timeline
+  per agent and subagent over 30 minutes, where the agents' time went, and
+  the last calls of every agent with their task. A task's work counts for
+  the function its activity names.
+
+The layout follows the terminal size. Below 60 columns or 16 rows (a small
+tmux pane) each task takes one line, plus one line on the agent. From 120
+columns the task and the agent sit side by side. When rows run short, the
+least important blocks go first: last calls, timeline, time in each step.
+
+### Office screen
+
+`--wall` draws one project for a shared screen that tmux splits into panes,
+one `hdf watch --wall` per project. It is read from a distance and takes no
+keys but `q`:
+
+- A full-width band with the project and its status: green "all flowing",
+  yellow "to check", red alerts (it pulses while something is blocked).
+- The share of HP done in large figures, the HP bar and the counts.
+- The flow as stations with their task counts, and who is on.
+- Alerts, worst first: a blocked task, WIP over the limit, an agent that
+  stopped in executing, the client silent for 2 days in delivery or
+  verdict, a ready task not started for a day, a task without HP.
+- As room allows: the tasks in execution and the ones that wait for the
+  specialist, each with its next step.
+
+The pane title carries the status too (`✖ Client · 1 alert`), so tmux shows
+it on the pane border. Live agent activity shows only when the agents run
+on the same machine; states, points and alerts come from the tracker.
+
+```
+tmux new-session -d -s wall "hdf watch --wall --dir ~/clients/acme"
+tmux set -t wall pane-border-status top
+tmux set -t wall pane-border-format " #{pane_title} "
+tmux split-window -t wall "hdf watch --wall --dir ~/clients/globex"
+tmux select-layout -t wall tiled
+tmux attach -t wall
+```
+
+With `--demo`, each `--title` gets a different made-up project, to try a
+wall without a tracker.
+
+Steps come from a `watch.Source`: the tracker's notes, through its adapter. Activity comes from the plugin's hook
+(`plugins/hdf-tools/telemetry/ACTIVITY.md`). Colors follow `NO_COLOR` (then
+categories show as letters), and every state also has its own symbol. Keys:
+up/down task, left/right step (Board), `tab` view, `r` reload, `a` animation,
+`q` quit.
+
+## Tests
+
+```
+make test          # format, vet, unit tests (fake trackers, fake infrastructure)
+make test-docker   # shared infrastructure against the local Docker (hdftest-* names)
+test/e2e.sh ~/gosites/example-site gosite-mongo example-site
+                   # whole flow on a throwaway clone; removes what it creates
+```
+
+## Limits
+
+- Outbound traffic is allowed by address. A local DNS (dnsmasq) resolves only
+  the allowed hosts and adds each address it gets to the firewall set, so a
+  host that changes address stays reachable. Other names do not resolve, and
+  the agent cannot use any other DNS server. Allowing a host also allows its
+  subdomains.
+- Seeding uses `mongosh` (EJSON), not `mongodump`: indexes are not copied.
+- Tested on macOS (Docker Desktop, arm64). On Linux, files the agent writes in
+  the shared folder belong to the container user.

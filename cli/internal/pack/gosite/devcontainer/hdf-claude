@@ -1,0 +1,5 @@
+#!/bin/sh
+# Claude Code with the agent's MCP servers (Playwright on the local Chromium)
+# and the HDF plugins (task guard, session brief, core rules), mounted
+# read-only from the developer's machine.
+exec claude --mcp-config /etc/hdf/mcp.json --plugin-dir /opt/hdf/plugins "$@"

@@ -1,0 +1,422 @@
+// Package task implements `hdf task`: the HDF state machine of tracker tasks,
+// kept in internal notes through the tracker's adapter.
+package task
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/Avanxo-Technology/hdf/cli/internal/config"
+	"github.com/Avanxo-Technology/hdf/cli/internal/notes"
+	"github.com/Avanxo-Technology/hdf/cli/tracker"
+)
+
+// Service runs task commands for one project.
+type Service struct {
+	Tracker tracker.Tracker
+	Profile config.Profile
+	Out     io.Writer
+	// StateDir keeps the current task of this machine or container.
+	StateDir string
+}
+
+// Loaded is a tracker task with its replayed notes.
+type Loaded struct {
+	Task     tracker.Task
+	State    notes.Task
+	Warnings []string
+}
+
+// Load reads one task and replays its notes.
+func (s *Service) Load(ctx context.Context, ref string) (Loaded, error) {
+	t, err := s.Tracker.Find(ctx, ref)
+	if err != nil {
+		return Loaded{}, err
+	}
+	cs, err := s.Tracker.Notes(ctx, []tracker.Task{t})
+	if err != nil {
+		return Loaded{Task: t}, err
+	}
+	l := Loaded{Task: t}
+	l.State, l.Warnings = replay(cs, t.ID)
+	return l, nil
+}
+
+func replay(cs []tracker.Note, taskID string) (notes.Task, []string) {
+	var evs []notes.Event
+	var warn []string
+	for _, c := range cs {
+		if c.TaskID != taskID {
+			continue
+		}
+		e, ok, err := notes.Parse(c.Body)
+		if !ok {
+			continue
+		}
+		if err != nil {
+			warn = append(warn, fmt.Sprintf("note %s does not parse: %v", c.ID, err))
+			continue
+		}
+		if !c.Internal {
+			warn = append(warn, fmt.Sprintf("note %s is visible outside the team and is ignored: telemetry notes must be internal", c.ID))
+			continue
+		}
+		at, err := parseTime(c.CreatedAt)
+		if err != nil {
+			warn = append(warn, fmt.Sprintf("note %s has no readable date: %v", c.ID, err))
+			continue
+		}
+		e.NoteID, e.Author, e.AuthorKind, e.At = c.ID, c.Author, c.AuthorKind, at
+		evs = append(evs, e)
+	}
+	t := notes.Replay(evs)
+	return t, append(warn, t.Invalid...)
+}
+
+func parseTime(s string) (time.Time, error) {
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unknown date format %q", s)
+}
+
+// all loads every task of the project with its replayed notes (one read of
+// the notes for all the tasks; the adapter batches it as its tracker allows).
+func (s *Service) all(ctx context.Context) ([]Loaded, error) {
+	tasks, err := s.Tracker.Tasks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cs, err := s.Tracker.Notes(ctx, tasks)
+	if err != nil {
+		return nil, err
+	}
+	byTask := map[string][]tracker.Note{}
+	for _, c := range cs {
+		byTask[c.TaskID] = append(byTask[c.TaskID], c)
+	}
+	out := make([]Loaded, 0, len(tasks))
+	for _, t := range tasks {
+		l := Loaded{Task: t}
+		l.State, l.Warnings = replay(byTask[t.ID], t.ID)
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+// isOpen reports whether a task is open in HDF terms. The tracker statuses
+// of a cancelled and a closed task come from the profile (workflow.states).
+func (s *Service) isOpen(l Loaded) bool {
+	state := l.State.State
+	if s.trackerCancelled(l) || state == notes.Closure || state == notes.Cancelled {
+		return false
+	}
+	// Finished in the tracker before telemetry existed.
+	return !(l.Task.Status == s.Profile.States[notes.Closure] && state == "")
+}
+
+func (s *Service) trackerCancelled(l Loaded) bool {
+	c, ok := s.Profile.States[notes.Cancelled]
+	return ok && l.Task.Status == c
+}
+
+// trackerName names the tracker for people ("tracker" when it does not say).
+func (s *Service) trackerName(ctx context.Context) string {
+	if d, err := s.Tracker.Describe(ctx); err == nil && d.Name != "" {
+		return d.Name
+	}
+	return "tracker"
+}
+
+// Open loads the project's tasks that are open in HDF terms, with their
+// replayed notes (one comment read per plan).
+func (s *Service) Open(ctx context.Context) ([]Loaded, error) {
+	all, err := s.all(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []Loaded
+	for _, l := range all {
+		if s.isOpen(l) {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+// Plan loads the open tasks and the tasks closed in HDF terms that share a
+// group (plan, cycle) with an open task: the groups still in progress. Same
+// tracker calls as Open.
+func (s *Service) Plan(ctx context.Context) (open, closed []Loaded, err error) {
+	all, err := s.all(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	live := map[string]bool{}
+	for _, l := range all {
+		if s.isOpen(l) {
+			open = append(open, l)
+			if l.Task.Group != "" {
+				live[l.Task.Group] = true
+			}
+		}
+	}
+	for _, l := range all {
+		if l.State.State == notes.Closure && l.Task.Group != "" && live[l.Task.Group] {
+			closed = append(closed, l)
+		}
+	}
+	return open, closed, nil
+}
+
+// List prints the tasks that are open in HDF terms.
+func (s *Service) List(ctx context.Context) error {
+	open, err := s.Open(ctx)
+	if err != nil {
+		return err
+	}
+	w := tabwriter.NewWriter(s.Out, 0, 0, 2, ' ', 0)
+	fmt.Fprintf(w, "TICKET\t%s\tHDF STATE\tHP\tTYPE\tTITLE\n", strings.ToUpper(s.trackerName(ctx)))
+	for _, l := range open {
+		t := l.Task
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", t.Ticket, t.Status, orDash(l.State.State), hpText(l.State.HP), orDash(t.Kind), t.Title)
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if len(open) == 0 {
+		fmt.Fprintln(s.Out, "No open tasks.")
+	}
+	return nil
+}
+
+// Show prints one task's state, HP and the time spent in each state.
+func (s *Service) Show(ctx context.Context, ref string) error {
+	l, err := s.Load(ctx, ref)
+	if err != nil {
+		return err
+	}
+	tz := s.Profile.Timezone
+	fmt.Fprintf(s.Out, "%s  %s\n", l.Task.Ticket, l.Task.Title)
+	fmt.Fprintf(s.Out, "%s status: %s   HDF state: %s   HP: %s   attempt: %d", s.trackerName(ctx),
+		l.Task.Status, orDash(l.State.State), hpText(l.State.HP), l.State.Attempt)
+	if l.Task.Units > 0 || l.Task.Kind != "" {
+		fmt.Fprintf(s.Out, "   units: %d (%s)", l.Task.Units, orDash(l.Task.Kind))
+	}
+	fmt.Fprintln(s.Out)
+	if l.State.State == notes.Blocked {
+		fmt.Fprintf(s.Out, "Blocked; returns to %s when unblocked.\n", l.State.BeforeBlocked)
+	}
+	if l.State.Previous != "" {
+		fmt.Fprintf(s.Out, "Replaces %s after a client rejection.\n", l.State.Previous)
+	}
+	for _, e := range l.State.Releases {
+		fmt.Fprintf(s.Out, "Release: %s %s by %s\n", e.Type, e.At.In(tz).Format("2006-01-02 15:04"), e.Author)
+	}
+	if len(l.State.Events) > 0 {
+		fmt.Fprintf(s.Out, "\nTimes (%s):\n", tz)
+		w := tabwriter.NewWriter(s.Out, 0, 0, 2, ' ', 0)
+		fmt.Fprintln(w, "STATE\tATTEMPT\tSTARTED\tFINISHED\tDURATION\tBY")
+		for i, iv := range l.State.Intervals() {
+			end, dur := "-", "-"
+			if !iv.End.IsZero() {
+				end = iv.End.In(tz).Format("2006-01-02 15:04")
+				dur = iv.End.Sub(iv.Start).Round(time.Minute).String()
+			}
+			fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", iv.State, iv.Attempt, iv.Start.In(tz).Format("2006-01-02 15:04"), end, dur, l.State.Events[i].Author)
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	}
+	for _, w := range l.Warnings {
+		fmt.Fprintln(s.Out, "warning:", w)
+	}
+	return nil
+}
+
+// Move validates a transition, writes the internal note, then moves the
+// tracker status when the HDF state maps to another one.
+func (s *Service) Move(ctx context.Context, ref string, r notes.Request, text string) error {
+	l, err := s.Load(ctx, ref)
+	if err != nil {
+		return err
+	}
+	return s.move(ctx, l, r, text)
+}
+
+// move writes the transition note for a loaded task and syncs the tracker
+// status.
+func (s *Service) move(ctx context.Context, l Loaded, r notes.Request, text string) error {
+	e, err := l.State.Next(r, s.Profile.RequireHP)
+	if err != nil {
+		return fmt.Errorf("%s: %w", l.Task.Ticket, err)
+	}
+	if r.Fn == "specialist" {
+		id, err := s.Tracker.Whoami(ctx)
+		if err != nil {
+			return fmt.Errorf("%s: cannot check who writes the note: %w", l.Task.Ticket, err)
+		}
+		if id.Kind != tracker.Human {
+			return fmt.Errorf("%s: only a person writes as specialist; this token belongs to a %s", l.Task.Ticket, id.Kind)
+		}
+	}
+	target, ok := s.Profile.States[r.To]
+	if !ok {
+		return fmt.Errorf("profile: workflow.states has no tracker status for %s", r.To)
+	}
+	d, err := s.Tracker.Describe(ctx)
+	if err != nil {
+		return err
+	}
+	if !d.CanMove(l.Task.Status, target) {
+		return fmt.Errorf("%s: %s cannot go from %s to %s, so %s is not possible now", l.Task.Ticket, d.Name, l.Task.Status, target, r.To)
+	}
+	body, err := notes.Format(e, text)
+	if err != nil {
+		return err
+	}
+	if err := s.Tracker.AddNote(ctx, l.Task, body); err != nil {
+		return err
+	}
+	if target != l.Task.Status {
+		if err := s.Tracker.SetStatus(ctx, l.Task, target, e.Reason); err != nil {
+			return fmt.Errorf("%s: note written, but the %s status did not change (%s -> %s): %w", l.Task.Ticket, d.Name, l.Task.Status, target, err)
+		}
+	}
+	fmt.Fprintf(s.Out, "%s: %s -> %s (%s, attempt %d). %s: %s.\n", l.Task.Ticket, orDash(e.From), e.To, e.Type, e.Attempt, d.Name, target)
+	return nil
+}
+
+func (s *Service) currentFile() string {
+	return filepath.Join(s.StateDir, safeDir(s.Profile.ProjectID), "current")
+}
+
+// Use makes a task the current one, after showing it.
+func (s *Service) Use(ctx context.Context, ref string) error {
+	l, err := s.Load(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if l.State.State == notes.Closure || l.State.State == notes.Cancelled || s.trackerCancelled(l) {
+		return fmt.Errorf("%s is closed", l.Task.Ticket)
+	}
+	if err := os.MkdirAll(filepath.Dir(s.currentFile()), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(s.currentFile(), []byte(l.Task.Ticket+"\n"), 0o600); err != nil {
+		return err
+	}
+	fmt.Fprintf(s.Out, "Current task: %s  %s\nHDF state: %s   HP: %s\n", l.Task.Ticket, l.Task.Title, orDash(l.State.State), hpText(l.State.HP))
+	if l.State.HP == 0 && s.Profile.RequireHP {
+		fmt.Fprintln(s.Out, "This task has no HP. Define them (DRIVE ratings and HP) before execution.")
+	}
+	return nil
+}
+
+// ErrNoCurrent means no task was chosen.
+var ErrNoCurrent = errors.New("no current task: choose one with `hdf task use <ticket>`")
+
+// Current returns the current ticket of this machine or container.
+func (s *Service) Current() (string, error) {
+	b, err := os.ReadFile(s.currentFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return "", ErrNoCurrent
+	}
+	if err != nil {
+		return "", err
+	}
+	t := strings.TrimSpace(string(b))
+	if t == "" {
+		return "", ErrNoCurrent
+	}
+	return t, nil
+}
+
+// Clear forgets the current task.
+func (s *Service) Clear() error {
+	err := os.Remove(s.currentFile())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// Check reads a task's notes and reports problems (for audits).
+func (s *Service) Check(ctx context.Context, ref string) (int, error) {
+	l, err := s.Load(ctx, ref)
+	if err != nil {
+		return 0, err
+	}
+	sort.Strings(l.Warnings)
+	for _, w := range l.Warnings {
+		fmt.Fprintln(s.Out, w)
+	}
+	return len(l.Warnings), nil
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func hpText(hp int) string {
+	if hp == 0 {
+		return "-"
+	}
+	return fmt.Sprint(hp)
+}
+
+// Verdict writes the evaluator's result as an internal attempt note. The
+// state and the tracker status do not change: the specialist moves the task.
+func (s *Service) Verdict(ctx context.Context, ref, result, evidence, text string) error {
+	l, err := s.Load(ctx, ref)
+	if err != nil {
+		return err
+	}
+	e, err := l.State.Verdict(result, evidence)
+	if err != nil {
+		return fmt.Errorf("%s: %w", l.Task.Ticket, err)
+	}
+	pass := e.Result == "pass"
+	if _, ok := s.Profile.States[notes.AwaitingReview]; pass && !ok {
+		return fmt.Errorf("profile: workflow.states has no tracker status for %s", notes.AwaitingReview)
+	}
+	body, err := notes.Format(e, text)
+	if err != nil {
+		return err
+	}
+	if err := s.Tracker.AddNote(ctx, l.Task, body); err != nil {
+		return err
+	}
+	fmt.Fprintf(s.Out, "%s: evaluation %s recorded (attempt %d).\n", l.Task.Ticket, e.Result, e.Attempt)
+	if !pass {
+		fmt.Fprintf(s.Out, "%s: the task stays in %s; the generator reworks it.\n", l.Task.Ticket, e.To)
+		return nil
+	}
+	// The attempt note is written; replay it locally instead of reading the
+	// tracker again.
+	l.State.Result = e.Result
+	return s.move(ctx, l, notes.Request{To: notes.AwaitingReview, Fn: "evaluator", Evidence: evidence}, "Evaluation passed. Waiting for the specialist's review.")
+}
+
+// safeDir turns a project id into one folder name.
+func safeDir(id string) string {
+	id = strings.NewReplacer("/", "_", "\\", "_").Replace(id)
+	if id == "" || id == "." || id == ".." {
+		return "_" + id
+	}
+	return id
+}

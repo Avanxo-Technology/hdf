@@ -1,0 +1,23 @@
+{
+  "name": "hdf-claude",
+  "owner": {
+    "name": "Avanxo Technology"
+  },
+  "description": "HDF for Claude Code: the HDF core from Guarapo, pinned, and hdf-tools. Your organization adds its own pack with `hdf org add`.",
+  "plugins": [
+    {
+      "name": "hdf",
+      "description": "HDF framework core (Guarapo/hdf-claude), pinned by commit.",
+      "source": {
+        "source": "github",
+        "repo": "Guarapo/hdf-claude",
+        "sha": "69e374418d4c12a8ef67ba357bcb7df949692bc9"
+      }
+    },
+    {
+      "name": "hdf-tools",
+      "description": "Tools around the hdf CLI: task brief and task guard hooks, agent activity for hdf watch, and the hdf-plan skill.",
+      "source": "./plugins/hdf-tools"
+    }
+  ]
+}

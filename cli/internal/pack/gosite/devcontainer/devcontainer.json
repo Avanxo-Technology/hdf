@@ -1,0 +1,10 @@
+{
+  "name": "hdf agent: {{.Name}}",
+  "dockerComposeFile": ["compose.yml"],
+  "service": "agent",
+  "runServices": ["agent", "cms"],
+  "workspaceFolder": "/workspace",
+  "remoteUser": "agente",
+  "overrideCommand": false,
+  "shutdownAction": "stopCompose"
+}

@@ -17,6 +17,8 @@ Precedence (HDF): Core > organization profile (the organization's pack) >
 project profile (`hdf/profile.yml` in each project). A project can only be
 stricter.
 
+Documentation site: https://avanxo-technology.github.io/hdf/
+
 Start here:
 
 - [How it works](docs/how-it-works.md): the parts, what goes where, a task

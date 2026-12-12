@@ -1,0 +1,43 @@
+# Docs site (GitHub Pages). scripts/site.py fills site-src/ from README.md,
+# docs/ and cli/README.md; .github/workflows/pages.yml builds and publishes.
+site_name: hdf
+site_description: HDF for Claude Code and any organization
+site_url: https://avanxo-technology.github.io/hdf/
+repo_url: https://github.com/Avanxo-Technology/hdf
+repo_name: Avanxo-Technology/hdf
+edit_uri: ""
+docs_dir: site-src
+site_dir: site
+strict: true
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - search.highlight
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle: { icon: material/brightness-7, name: Dark mode }
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle: { icon: material/brightness-4, name: Light mode }
+markdown_extensions:
+  - tables
+  - admonition
+  - toc: { permalink: true }
+  - pymdownx.superfences
+nav:
+  - Home: index.md
+  - How it works: how-it-works.md
+  - Guides:
+      - All guides: guides.md
+      - New machine: new-machine.md
+      - New project: new-project.md
+      - Existing project on a new machine: existing-project.md
+      - Keys: keys.md
+      - Organization packs: org-packs.md
+      - Rename and remove: rename-and-remove.md
+      - Troubleshooting: troubleshooting.md
+  - CLI reference: cli.md

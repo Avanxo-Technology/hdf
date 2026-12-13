@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Avanxo-Technology/hdf/cli/internal/config"
+	"github.com/Avanxo-Technology/hdf/cli/internal/engine"
 	"github.com/Avanxo-Technology/hdf/cli/tracker"
 )
 
@@ -68,8 +69,12 @@ func trackerHosts(d tracker.Description) string { return strings.Join(d.Hosts, "
 // holds a login (hdf agent login). It looks with the agent's own image, which
 // exists once the volume does. Tests replace it.
 var claudeLogin = func(dir, project string) bool {
+	e, err := engine.FromEnv()
+	if err != nil {
+		return false
+	}
 	vol := "hdf-" + project + "_" + claudeVolume
-	if exec.Command("docker", "volume", "inspect", vol).Run() != nil {
+	if exec.Command(e.Bin, "volume", "inspect", vol).Run() != nil {
 		return false
 	}
 	compose, _ := os.ReadFile(filepath.Join(dir, ".devcontainer", "compose.yml"))
@@ -77,7 +82,7 @@ var claudeLogin = func(dir, project string) bool {
 	if m == nil {
 		return false
 	}
-	return exec.Command("docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "test",
+	return exec.Command(e.Bin, "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "test",
 		"-v", vol+":/c:ro", string(m[1]), "-s", "/c/.credentials.json").Run() == nil
 }
 

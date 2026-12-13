@@ -21,6 +21,7 @@ import (
 	"text/template"
 
 	"github.com/Avanxo-Technology/hdf/cli/internal/config"
+	"github.com/Avanxo-Technology/hdf/cli/internal/engine"
 	"github.com/Avanxo-Technology/hdf/cli/internal/infra"
 	"github.com/Avanxo-Technology/hdf/cli/internal/sys"
 	"github.com/Avanxo-Technology/hdf/cli/tracker"
@@ -46,8 +47,11 @@ type Gosite struct {
 	Out   io.Writer
 	// Home holds ~/.config/gosite (the developer's moved .env files).
 	Home string
-	// Arch of the Docker engine (arm64 or amd64); empty asks Docker.
+	// Arch of the container engine's machine (arm64 or amd64); empty asks
+	// the engine.
 	Arch string
+	// Engine runs the containers; the zero value is engine.Default.
+	Engine engine.Engine
 	// Ask reads an answer from the person at the terminal; secret hides it.
 	// nil means no terminal: init takes defaults and asks nothing.
 	Ask func(prompt string, secret bool) (string, error)
@@ -494,12 +498,13 @@ func (g *Gosite) branch(ctx context.Context, dir string) error {
 	return nil
 }
 
-// linuxBinary returns the hdf binary for the Docker engine's Linux and its
+// linuxBinary returns the hdf binary for the container engine's Linux and its
 // architecture (arm64 or amd64).
 func (g *Gosite) linuxBinary(ctx context.Context) (string, string, error) {
 	arch := g.Arch
 	if arch == "" {
-		out, err := g.R.Run(ctx, nil, "docker", "info", "-f", "{{.Architecture}}")
+		e := g.Engine.Or()
+		out, err := g.R.Run(ctx, nil, e.Bin, "info", "-f", e.ArchFormat)
 		if err != nil {
 			return "", "", err
 		}
@@ -509,7 +514,7 @@ func (g *Gosite) linuxBinary(ctx context.Context) (string, string, error) {
 		case "x86_64", "amd64":
 			arch = "amd64"
 		default:
-			return "", "", fmt.Errorf("unsupported Docker architecture %q", strings.TrimSpace(out))
+			return "", "", fmt.Errorf("unsupported %s architecture %q", e.Label, strings.TrimSpace(out))
 		}
 	}
 	bin := filepath.Join(config.Dir(), "bin", "hdf-linux-"+arch)
@@ -721,7 +726,7 @@ func (g *Gosite) Remove(ctx context.Context, o RemoveOptions) error {
 	if err != nil {
 		return err
 	}
-	if _, err := g.R.Run(ctx, nil, "docker", "compose", "-p", "hdf-"+name, "down", "--volumes", "--remove-orphans"); err != nil {
+	if _, err := g.R.Run(ctx, nil, g.Engine.Or().Bin, g.Engine.Or().ComposeArgs("-p", "hdf-"+name, "down", "--volumes", "--remove-orphans")...); err != nil {
 		return err
 	}
 	g.say("stopped the agent stack hdf-%s and removed its volumes", name)

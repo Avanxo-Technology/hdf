@@ -78,4 +78,7 @@ case ":$PATH:" in
   *":$DEST/bin:"*) ;;
   *) echo "Add it to PATH in your shell file: export PATH=\"$DEST/bin:\$PATH\"" ;;
 esac
+# The container engine belongs to this machine: hdf keeps the one it finds
+# in PATH, or says how to choose one. It never stops the install.
+HDF_CONFIG_DIR="$DEST" "$DEST/bin/hdf" engine </dev/null || true
 echo "Then: hdf doctor"

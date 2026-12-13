@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata" // America/Bogota on machines without a zoneinfo database
@@ -35,6 +36,7 @@ var version = "dev"
 const usage = `hdf: agent environments and task telemetry for HDF projects
 
   hdf doctor [--dir .]               check this machine for HDF, and the project in --dir
+  hdf engine [use NAME]              show or choose this machine's container engine
   hdf org add URL                    add your organization's pack (its profile, plugins and tracker adapters)
   hdf org update [NAME] | list | remove NAME
   hdf org dist [--dir .] [--source CLI] OUT  build a pack's adapters for its hdf-dist branch (the pack's CI)
@@ -89,6 +91,8 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) (int, error)
 		return 0, nil
 	case "doctor":
 		return code(runDoctor(ctx, args[1:], out))
+	case "engine":
+		return code(runEngine(ctx, args[1:], out))
 	case "org":
 		return code(runOrg(ctx, args[1:], out))
 	case "project":
@@ -104,16 +108,91 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) (int, error)
 	return 2, fmt.Errorf("unknown command %q", args[0])
 }
 
+// newProject returns the project commands with this machine's engine. A
+// machine without one still runs the commands that need none.
 func newProject(out io.Writer) (*pack.Project, error) {
-	e, err := engine.FromEnv()
-	if err != nil {
-		return nil, err
-	}
-	g := &pack.Project{R: sys.Exec{}, Out: out, Engine: e}
+	g := &pack.Project{R: sys.Exec{}, Out: out}
+	g.Engine, g.EngineFrom, g.EngineErr = machine(out).Resolve()
 	if term.IsTerminal(os.Stdin.Fd()) {
 		g.Ask = ask(out)
 	}
 	return g, nil
+}
+
+// machine picks this machine's container engine; at a terminal it asks
+// when several are installed.
+func machine(out io.Writer) engine.Machine {
+	var m engine.Machine
+	if !term.IsTerminal(os.Stdin.Fd()) {
+		return m
+	}
+	a := ask(out)
+	m.Ask = func(names []string) (string, error) {
+		fmt.Fprintln(out, "This machine has several container engines. hdf keeps the one you choose; hdf engine use changes it.")
+		for range 3 {
+			ans, err := a("Container engine ("+strings.Join(names, ", ")+"): ", false)
+			if err != nil {
+				return "", err
+			}
+			if slices.Contains(names, strings.TrimSpace(ans)) {
+				return strings.TrimSpace(ans), nil
+			}
+		}
+		return "", errors.New("no container engine chosen: run hdf engine use NAME")
+	}
+	return m
+}
+
+func runEngine(ctx context.Context, args []string, out io.Writer) error {
+	const use = "usage: hdf engine [use NAME]"
+	m := machine(out)
+	switch {
+	case len(args) == 0:
+		e, from, err := m.Resolve()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s (%s), %s\n", e.Name, e.Label, describeSource(from))
+		run := func(a ...string) (string, error) { return sys.Exec{}.Run(ctx, nil, e.Bin, a...) }
+		if _, err := run("info", "-f", e.VersionFormat); err != nil {
+			fmt.Fprintf(out, "  not running: %s\n", e.Start)
+		} else if p := e.Product(run); p != "" {
+			fmt.Fprintf(out, "  runs on: %s\n", p)
+		}
+		var in []string
+		for _, i := range m.Installed() {
+			in = append(in, i.Name)
+		}
+		fmt.Fprintf(out, "  hdf supports: %s; in PATH: %s\n", strings.Join(engine.Names(), ", "), strings.Join(in, ", "))
+		return nil
+	case len(args) == 2 && args[0] == "use":
+		before := m.Recorded()
+		e, err := m.Use(args[1])
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "This machine uses %s (%s).\n", e.Name, e.Label)
+		if before != "" && before != e.Name {
+			fmt.Fprintf(out, "The agents' images and volumes (their databases and Claude logins) stay in %s. The next hdf agent up builds the images in %s, with empty volumes: seed again, and run hdf agent login if the agent used it.\n", before, e.Name)
+		}
+		if env := os.Getenv("HDF_ENGINE"); env != "" && env != e.Name {
+			fmt.Fprintf(out, "HDF_ENGINE=%s in this shell still overrides it.\n", env)
+		}
+		return nil
+	}
+	return errors.New(use)
+}
+
+func describeSource(s engine.Source) string {
+	switch s {
+	case engine.FromEnv:
+		return "from HDF_ENGINE in this shell"
+	case engine.FromDetected:
+		return "the only engine in PATH, now kept (hdf engine use changes it)"
+	case engine.FromChosen:
+		return "your choice, now kept (hdf engine use changes it)"
+	}
+	return "kept for this machine (hdf engine use changes it)"
 }
 
 // ask reads one answer from the terminal; a secret is not echoed.
@@ -222,7 +301,7 @@ func runAgent(ctx context.Context, args []string, out, errOut io.Writer) error {
 	default:
 		return fmt.Errorf("unknown role %q", *role)
 	}
-	e, err := engine.FromEnv()
+	e, _, err := machine(out).Resolve()
 	if err != nil {
 		return err
 	}
@@ -289,7 +368,7 @@ func runAgent(ctx context.Context, args []string, out, errOut io.Writer) error {
 		if err := dc("up", "-d"); err != nil {
 			return err
 		}
-		if err := waitFirewall(ctx, compose); err != nil {
+		if err := waitFirewall(ctx, e, compose); err != nil {
 			return err
 		}
 		if *task != "" {
@@ -547,11 +626,7 @@ func checkFn(role, fn string) error {
 
 // waitFirewall waits until the agent's entrypoint has set the firewall and
 // handed over to the unprivileged user (PID 1 no longer runs as root).
-func waitFirewall(ctx context.Context, compose string) error {
-	e, err := engine.FromEnv()
-	if err != nil {
-		return err
-	}
+func waitFirewall(ctx context.Context, e engine.Engine, compose string) error {
 	for i := 0; i < 60; i++ {
 		out, err := exec.CommandContext(ctx, e.Bin, e.ComposeArgs("-f", compose, "exec", "-T", "agent",
 			"awk", "/^Uid:/{print $2}", "/proc/1/status")...).Output()

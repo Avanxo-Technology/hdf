@@ -54,8 +54,25 @@ func (g *Project) Doctor(ctx context.Context, dir string) error {
 
 	arch := ""
 	e := g.Engine.Or()
-	_, err = g.R.Run(ctx, nil, e.Bin, "info", "-f", e.VersionFormat)
-	line(err == nil, e.Label+" is running (HDF_ENGINE: "+e.Name+")", e.Start)
+	if g.EngineErr != nil {
+		line(false, "a container engine", g.EngineErr.Error())
+		err = g.EngineErr
+	} else {
+		_, err = g.R.Run(ctx, nil, e.Bin, "info", "-f", e.VersionFormat)
+		what := e.Label + " is running"
+		if err == nil {
+			if p := e.Product(func(a ...string) (string, error) { return g.R.Run(ctx, nil, e.Bin, a...) }); p != "" {
+				what += ": " + p
+			}
+		}
+		if g.EngineFrom != "" {
+			what += " (" + string(g.EngineFrom) + "; hdf engine use changes it)"
+		}
+		line(err == nil, what, e.Start)
+		if err == nil && e.Bin != "docker" {
+			g.say("  note  VS Code dev containers need dev.containers.dockerPath set to %s", e.Bin)
+		}
+	}
 	if err == nil {
 		_, a, err := g.linuxBinary(ctx)
 		line(err == nil, "hdf for the agent container's Linux ("+a+")", install)

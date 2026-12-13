@@ -71,7 +71,7 @@ func trackerHosts(d tracker.Description) string { return strings.Join(d.Hosts, "
 // holds a login (hdf agent login). It looks with the agent's own image, which
 // exists once the volume does. Tests replace it.
 var claudeLogin = func(dir, project string) bool {
-	e, err := engine.FromEnv()
+	e, _, err := engine.Machine{}.Resolve()
 	if err != nil {
 		return false
 	}

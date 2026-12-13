@@ -28,7 +28,7 @@ Then edit `hdf/profile.yml`. Set at least:
 meta:
   level: project
   name: <project>              # the agent stack takes this name
-repository:                   # old name: github (still read)
+repository:
   repo: <owner>/<repo>
   branches:
     work: ["feature/*", "fix/*"]  # branches the agent may push to

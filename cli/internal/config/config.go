@@ -196,11 +196,10 @@ type rawSetup struct {
 	Meta struct {
 		Name string `yaml:"name"`
 	} `yaml:"meta"`
-	// Repository settings live under repository (HDF core 0.3.0); github is
-	// the old name, still read when repository does not set a value.
 	Repository rawRepo `yaml:"repository"`
-	Github     rawRepo `yaml:"github"`
-	Isolation  struct {
+	// Github is the block's old name: a profile that still has it fails.
+	Github    any `yaml:"github"`
+	Isolation struct {
 		HostRole       string `yaml:"host_role"`
 		AgentWorkspace string `yaml:"agent_workspace"`
 		AgentAuth      string `yaml:"agent_auth"`
@@ -220,22 +219,6 @@ type rawRepo struct {
 		Work any `yaml:"work"`
 		QA   any `yaml:"qa"`
 	} `yaml:"branches"`
-}
-
-// repo merges a profile's repository block over its old github block.
-func (r rawSetup) repo() rawRepo {
-	m, g := r.Repository, r.Github
-	m.Forge = firstStr(m.Forge, g.Forge)
-	m.Repo = firstStr(m.Repo, g.Repo)
-	m.AgentAuthor.Name = firstStr(m.AgentAuthor.Name, g.AgentAuthor.Name)
-	m.AgentAuthor.Email = firstStr(m.AgentAuthor.Email, g.AgentAuthor.Email)
-	if m.Branches.Work == nil {
-		m.Branches.Work = g.Branches.Work
-	}
-	if m.Branches.QA == nil {
-		m.Branches.QA = g.Branches.QA
-	}
-	return m
 }
 
 // rawTracker is the tracker part of workflow in a profile.
@@ -273,7 +256,12 @@ func LoadSetup(projectDir string) (Setup, error) {
 	if err := readYAML(filepath.Join(projectDir, "hdf", "profile.yml"), &proj); err != nil {
 		return Setup{}, err
 	}
-	pr, or := proj.repo(), org.repo()
+	for f, r := range map[string]rawSetup{"org-profile.yml": org, "profile.yml": proj} {
+		if r.Github != nil {
+			return Setup{}, fmt.Errorf("hdf/%s: the github block is not read any more: move it to repository (HDF core 0.4.0)", f)
+		}
+	}
+	pr, or := proj.Repository, org.Repository
 	s := Setup{
 		Name:             proj.Meta.Name,
 		Forge:            firstStr(pr.Forge, or.Forge, "github"),

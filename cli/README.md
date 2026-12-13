@@ -146,8 +146,8 @@ Running `init` again keeps credentials, ports, files and the agent's clone.
 before it starts the container:
 
 - the profile names the agent's branches (`repository.branches.work` and `.qa` are
-  not `REQUIRED`; a value can be a pattern such as `feature/*`; the old
-  `github.*` block is still read);
+  not `REQUIRED`; a value can be a pattern such as `feature/*`; a profile
+  with the old `github` block fails: move it to `repository`);
 - the forge is GitHub (`repository.forge`, default `github`): the agent's keys,
   tools and firewall are GitHub's for now;
 - the tracker's adapter is installed, and `.devcontainer/.env` gives the

@@ -23,10 +23,10 @@ func profiles(t *testing.T, org, proj string) string {
 }
 
 func TestLoadSetup(t *testing.T) {
-	org := "github: { branches: { work: REQUIRED, qa: REQUIRED }, agent_author: { email: agent@example.test } }\n" +
+	org := "repository: { branches: { work: REQUIRED, qa: REQUIRED }, agent_author: { email: agent@example.test } }\n" +
 		"isolation: { host_role: specialist, agent_workspace: own_clone, agent_auth: session }\n" +
 		"workflow: { tracker_adapter: plane, tracker_host: plane.example.test, tracker_project_id: REQUIRED, tracker_options: { workspace: acme, bots: a } }\n"
-	proj := "meta: { name: site-a }\ngithub: { repo: acme/site-a, branches: { work: [\"feature/*\", \"fix/*\"], qa: development } }\n" +
+	proj := "meta: { name: site-a }\nrepository: { repo: acme/site-a, branches: { work: [\"feature/*\", \"fix/*\"], qa: development } }\n" +
 		"workflow: { tracker_project_id: 42, tracker_options: { bots: b } }\n"
 	s, err := LoadSetup(profiles(t, org, proj))
 	if err != nil {
@@ -41,16 +41,14 @@ func TestLoadSetup(t *testing.T) {
 	}
 
 	// Without the keys: no host role, the developer's checkout, branches from the org.
-	s, err = LoadSetup(profiles(t, "github: { branches: { work: REQUIRED } }\n", "meta: {}\n"))
+	s, err = LoadSetup(profiles(t, "repository: { branches: { work: REQUIRED } }\n", "meta: {}\n"))
 	if err != nil || s.AgentWorkspace != WorkspaceCheckout || s.HostRole != "" || s.AgentAuth != AuthAPIKey || s.ProjectAgentAuth || !reflect.DeepEqual(s.WorkBranches, []string{"REQUIRED"}) || s.QABranches != nil {
 		t.Fatalf("got %+v %v", s, err)
 	}
 
-	// The repository block wins over the old github block, in each file.
-	s, err = LoadSetup(profiles(t,
-		"repository: { forge: gitlab, branches: { qa: development } }\ngithub: { branches: { qa: old, work: [\"feature/*\"] } }\n",
-		"meta: {}\nrepository: { repo: group/site }\ngithub: { repo: old/site }\n"))
-	if err != nil || s.Forge != "gitlab" || s.Repo != "group/site" || !reflect.DeepEqual(s.QABranches, []string{"development"}) || !reflect.DeepEqual(s.WorkBranches, []string{"feature/*"}) {
+	// The forge and the repository come from either file; the project wins.
+	s, err = LoadSetup(profiles(t, "repository: { forge: gitlab, branches: { qa: development } }\n", "meta: {}\nrepository: { repo: group/site }\n"))
+	if err != nil || s.Forge != "gitlab" || s.Repo != "group/site" || !reflect.DeepEqual(s.QABranches, []string{"development"}) {
 		t.Fatalf("got %+v %v", s, err)
 	}
 }
@@ -60,7 +58,8 @@ func TestLoadSetupRejects(t *testing.T) {
 		{"isolation: { agent_workspace: shared }\n", "agent_workspace"},
 		{"isolation: { host_role: generator }\n", "host_role"},
 		{"isolation: { agent_auth: codex }\n", "agent_auth"},
-		{"github: { branches: { work: [1] } }\n", "repository.branches.work"},
+		{"repository: { branches: { work: [1] } }\n", "repository.branches.work"},
+		{"github: { repo: acme/site-a }\n", "move it to repository"},
 		{"repository: { branches: { qa: { name: x } } }\n", "repository.branches.qa"},
 	} {
 		if _, err := LoadSetup(profiles(t, "meta: {}\n", c.proj)); err == nil || !strings.Contains(err.Error(), c.want) {

@@ -14,7 +14,7 @@ import (
 )
 
 const orgProfile = `meta: { level: org }
-github:
+repository:
   branches:
     work: REQUIRED
     qa: REQUIRED
@@ -29,7 +29,7 @@ isolation:
 `
 
 const projectProfile = `meta: { level: project }
-github:
+repository:
   branches:
     work: ["feature/*", "fix/*"]
     qa: development

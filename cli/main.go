@@ -39,11 +39,11 @@ const usage = `hdf: agent environments and task telemetry for HDF projects
   hdf org update [NAME] | list | remove NAME
   hdf infra up|down|status           shared agent infrastructure (Mongo, Redis, network hdf-agents)
 
-  hdf gosite init   [flags]          set up the agent environment of a gosite project
-  hdf gosite check  [--dir .]        report what keeps the agent from starting (init and agent up run it)
-  hdf gosite keys   [--dir .] [--all]  add or change the agent's keys (asks at the terminal)
-  hdf gosite seed   [flags]          load test data into the project's agent database
-  hdf gosite remove [flags]          take the project out of the agent infrastructure
+  hdf project init   [flags]         set up the project's agent environment (its stack: project.stack, e.g. gosite)
+  hdf project check  [--dir .]       report what keeps the agent from starting (init and agent up run it)
+  hdf project keys   [--dir .] [--all]  add or change the agent's keys (asks at the terminal)
+  hdf project seed   [flags]         load test data into the project's agent database
+  hdf project remove [flags]         take the project out of the agent infrastructure
 
   hdf agent up|down|status|shell     run the project's agent container (.devcontainer/compose.yml)
   hdf agent login                    sign the agent's Claude Code in to a Claude subscription (agent_auth: session)
@@ -92,8 +92,8 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) (int, error)
 		return code(runOrg(ctx, args[1:], out))
 	case "infra":
 		return code(runInfra(ctx, args[1:], out))
-	case "gosite":
-		return code(runGosite(ctx, args[1:], out))
+	case "project":
+		return code(runProject(ctx, args[1:], out))
 	case "agent":
 		return code(runAgent(ctx, args[1:], out, errOut))
 	case "task":
@@ -173,18 +173,55 @@ func ask(out io.Writer) func(string, bool) (string, error) {
 	}
 }
 
-func runGosite(ctx context.Context, args []string, out io.Writer) error {
-	if len(args) == 0 {
-		return errors.New("usage: hdf gosite init|check|keys|seed|remove [flags]")
-	}
+// stacks are the kinds of project hdf sets up (project.stack).
+func stacks(out io.Writer) (map[string]pack.Stack, error) {
 	g, err := newGosite(out)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]pack.Stack{"gosite": g}, nil
+}
+
+// checkProject runs the check of the project's stack.
+func checkProject(dir string, out io.Writer) error {
+	all, err := stacks(out)
 	if err != nil {
 		return err
 	}
-	fs := flag.NewFlagSet("hdf gosite "+args[0], flag.ContinueOnError)
+	n, _, err := pack.ResolveStack(dir, all)
+	if err != nil {
+		return err
+	}
+	return all[n].Check(dir)
+}
+
+func runProject(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("usage: hdf project init|check|keys|seed|remove [flags]")
+	}
+	all, err := stacks(out)
+	if err != nil {
+		return err
+	}
+	fs := flag.NewFlagSet("hdf project "+args[0], flag.ContinueOnError)
 	fs.SetOutput(out)
 	dir := fs.String("dir", ".", "project folder")
 	name := fs.String("name", "", "project name (default: the checkout's, else meta.name of hdf/profile.yml, else the folder name)")
+	// stack resolves the project's stack once the flags are read; init
+	// records it in the profile when it came from the folder's files.
+	stack := func(record bool) (pack.Stack, error) {
+		n, fromProfile, err := pack.ResolveStack(*dir, all)
+		if err != nil {
+			return nil, err
+		}
+		if record && !fromProfile {
+			if err := config.RecordStack(*dir, n); err != nil {
+				return nil, err
+			}
+			fmt.Fprintf(out, "profile: project.stack: %s recorded in hdf/profile.yml (commit it with the .devcontainer/ files)\n", n)
+		}
+		return all[n], nil
+	}
 	switch args[0] {
 	case "init":
 		var o pack.InitOptions
@@ -200,12 +237,16 @@ func runGosite(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		o.Dir, o.Name = *dir, *name
-		return g.Init(ctx, o)
+		st, err := stack(true)
+		if err != nil {
+			return err
+		}
+		return st.Init(ctx, o)
 	case "check":
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		if err := pack.Check(*dir); err != nil {
+		if err := checkProject(*dir, out); err != nil {
 			return err
 		}
 		fmt.Fprintln(out, "the agent environment is ready: hdf agent up")
@@ -217,7 +258,11 @@ func runGosite(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		o.Dir, o.Name = *dir, *name
-		return g.Keys(o)
+		st, err := stack(false)
+		if err != nil {
+			return err
+		}
+		return st.Keys(o)
 	case "seed":
 		var o pack.SeedOptions
 		fs.StringVar(&o.FromContainer, "from-container", "", "Mongo container to copy from (no auth, e.g. gosite-mongo)")
@@ -227,7 +272,11 @@ func runGosite(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		o.Dir, o.Name = *dir, *name
-		return g.Seed(ctx, o)
+		st, err := stack(false)
+		if err != nil {
+			return err
+		}
+		return st.Seed(ctx, o)
 	case "remove":
 		var o pack.RemoveOptions
 		fs.BoolVar(&o.DropData, "drop-data", false, "also delete the project's agent database and Redis keys")
@@ -237,9 +286,13 @@ func runGosite(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		o.Dir, o.Name = *dir, *name
-		return g.Remove(ctx, o)
+		st, err := stack(false)
+		if err != nil {
+			return err
+		}
+		return st.Remove(ctx, o)
 	}
-	return fmt.Errorf("unknown gosite command %q", args[0])
+	return fmt.Errorf("unknown project command %q", args[0])
 }
 
 func runAgent(ctx context.Context, args []string, out, errOut io.Writer) error {
@@ -260,7 +313,7 @@ func runAgent(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 	for _, f := range []string{compose, filepath.Join(filepath.Dir(compose), ".env")} {
 		if _, err := os.Stat(f); err != nil {
-			return fmt.Errorf("%s is missing: run hdf gosite init", f)
+			return fmt.Errorf("%s is missing: run hdf project init", f)
 		}
 	}
 	switch *role {
@@ -276,7 +329,7 @@ func runAgent(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 	switch args[0] {
 	case "up":
-		if err := pack.Check(*dir); err != nil {
+		if err := checkProject(*dir, out); err != nil {
 			return err
 		}
 		in, err := newInfra(out)
@@ -336,7 +389,7 @@ func runAgent(ctx context.Context, args []string, out, errOut io.Writer) error {
 		if err := dc("run", "--rm", "--no-deps", "agent", "claude", "auth", "login"); err != nil {
 			return err
 		}
-		return pack.Check(*dir)
+		return checkProject(*dir, out)
 	}
 	return fmt.Errorf("unknown agent command %q", args[0])
 }

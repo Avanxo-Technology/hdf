@@ -28,6 +28,8 @@ Then edit `hdf/profile.yml`. Set at least:
 meta:
   level: project
   name: <project>              # the agent stack takes this name
+project:
+  stack: gosite                # hdf project init records it when it recognizes the folder
 repository:
   repo: <owner>/<repo>
   branches:
@@ -43,7 +45,7 @@ authority sets the ones that are blocked.
 ## 3. The agent's environment
 
 ```
-hdf gosite init --move-env
+hdf project init --move-env
 ```
 
 - `--move-env` moves the project's `.env` out of the folder, so the agent
@@ -53,7 +55,7 @@ hdf gosite init --move-env
 subscription, `api_key` for the client's Console key) and records the answer
 in `hdf/profile.yml`. At the end it asks for the agent's keys. See
 [Keys](keys.md) for where each one comes from. When a key is not ready yet,
-press Enter; add it later with `hdf gosite keys`.
+press Enter; add it later with `hdf project keys`.
 
 ## 4. Commit
 
@@ -64,7 +66,7 @@ ports and paths.
 ## 5. Start the agent
 
 ```
-hdf gosite check          # lists what is missing, if anything
+hdf project check          # lists what is missing, if anything
 hdf agent up              # builds the image the first time (about 3 GB)
 hdf agent shell           # then: hdf-claude
 ```

@@ -5,7 +5,7 @@
 Change `meta.name` in `hdf/profile.yml`, then:
 
 ```
-hdf gosite init --rename
+hdf project init --rename
 ```
 
 A new name is a new agent stack: new database users, ports and Claude login.
@@ -13,15 +13,15 @@ A new name is a new agent stack: new database users, ports and Claude login.
 used `hdf agent login`. The old stack stays until you remove it:
 
 ```
-hdf gosite remove --name <old-name>
+hdf project remove --name <old-name>
 ```
 
 ## Remove a project from this machine
 
 ```
 hdf agent down
-hdf gosite remove --restore-env            # keeps the database
-hdf gosite remove --restore-env --drop-data # also deletes the agent's database
+hdf project remove --restore-env            # keeps the database
+hdf project remove --restore-env --drop-data # also deletes the agent's database
 ```
 
 - `--restore-env` puts the project's `.env` back in the folder.
@@ -46,7 +46,7 @@ again. Uninstall its plugin in Claude Code too (`claude plugin list`).
    `~/.config/hdf/projects/*/agent.env` in the team's secret store if you will
    use them again.
 2. In each project: `hdf agent down` and
-   `hdf gosite remove --restore-env --drop-data`.
+   `hdf project remove --restore-env --drop-data`.
 3. Shared infrastructure: `hdf infra down`, then remove the Docker network
    `hdf-agents` and the images `hdf-agent-gosite:*`.
 4. Delete `~/.config/hdf` (with the organization packs) and the `PATH` and

@@ -41,7 +41,7 @@ func keyHelp(k string, setup config.Setup, desc tracker.Description) string {
 // subscription. It reports whether it changed the file.
 func (g *Gosite) askKeys(agentEnv string, setup config.Setup, all bool) (bool, error) {
 	if g.Ask == nil {
-		return false, errors.New("hdf gosite keys asks at a terminal: run it in one, or edit " + agentEnv)
+		return false, errors.New("hdf project keys asks at a terminal: run it in one, or edit " + agentEnv)
 	}
 	desc, err := describeTracker(setup)
 	if err != nil {
@@ -90,7 +90,7 @@ func (g *Gosite) askKeys(agentEnv string, setup config.Setup, all bool) (bool, e
 	return true, env.Write(agentEnv)
 }
 
-// KeysOptions are the flags of `hdf gosite keys`.
+// KeysOptions are the flags of `hdf project keys`.
 type KeysOptions struct {
 	Dir  string
 	Name string
@@ -118,7 +118,7 @@ func (g *Gosite) Keys(o KeysOptions) error {
 		return err
 	}
 	if setupName(dir) == "" {
-		return fmt.Errorf("%s is not set up: run hdf gosite init first", name)
+		return fmt.Errorf("%s is not set up: run hdf project init first", name)
 	}
 	if _, err := g.askKeys(agentEnv, setup, o.All); err != nil {
 		return err

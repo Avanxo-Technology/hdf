@@ -104,7 +104,7 @@ func (g *Gosite) Doctor(ctx context.Context, dir string) error {
 			}
 		}
 		if _, err := os.Stat(filepath.Join(abs, ".devcontainer", ".env")); err != nil {
-			line(false, "the agent's environment on this machine", "run hdf gosite init (docs/new-project.md or docs/existing-project.md)")
+			line(false, "the agent's environment on this machine", "run hdf project init (docs/new-project.md or docs/existing-project.md)")
 		} else {
 			err := Check(abs)
 			var nr *NotReady
@@ -116,7 +116,7 @@ func (g *Gosite) Doctor(ctx context.Context, dir string) error {
 			case err != nil:
 				return err
 			default:
-				line(true, "the agent can start (hdf gosite check)", "")
+				line(true, "the agent can start (hdf project check)", "")
 			}
 		}
 	}

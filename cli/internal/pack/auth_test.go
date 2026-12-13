@@ -69,7 +69,7 @@ func TestInitRecordsAgentAuthAndChecksSession(t *testing.T) {
 		t.Fatalf("problems %q", p)
 	}
 
-	// hdf gosite keys offers to remove it and takes a token.
+	// hdf project keys offers to remove it and takes a token.
 	noLogin(t, false)
 	g.Ask = answers(t, "", "", "oauth-token", "y")
 	out.Reset()
@@ -129,7 +129,7 @@ func TestInitNameFromProfileAndRename(t *testing.T) {
 	if !strings.Contains(env, keyGitHub+"=gh\n") || !strings.Contains(env, keyTracker+"=pl\n") {
 		t.Fatalf("keys must be copied:\n%s", env)
 	}
-	if !strings.Contains(out.String(), "hdf gosite remove --name site-a") {
+	if !strings.Contains(out.String(), "hdf project remove --name site-a") {
 		t.Fatalf("init must say how to take out the old stack:\n%s", out)
 	}
 

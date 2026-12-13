@@ -140,14 +140,14 @@ func TestTaskCommandsWithRealProfile(t *testing.T) {
 
 func TestUsageAndUnknown(t *testing.T) {
 	var out, errOut bytes.Buffer
-	if code, err := run(context.Background(), nil, &out, &errOut); code != 0 || err != nil || !strings.Contains(out.String(), "hdf gosite init") {
+	if code, err := run(context.Background(), nil, &out, &errOut); code != 0 || err != nil || !strings.Contains(out.String(), "hdf project init") {
 		t.Fatalf("usage: %d %v", code, err)
 	}
 	if code, err := run(context.Background(), []string{"nope"}, &out, &errOut); code != 2 || err == nil {
 		t.Fatalf("unknown: %d %v", code, err)
 	}
 	// A failing command must not exit 0: scripts and hooks rely on it.
-	if code, err := run(context.Background(), []string{"gosite", "init", "--dir", t.TempDir()}, &out, &errOut); code == 0 || err == nil {
+	if code, err := run(context.Background(), []string{"project", "init", "--dir", t.TempDir()}, &out, &errOut); code == 0 || err == nil {
 		t.Fatalf("failing init: %d %v", code, err)
 	}
 }

@@ -17,7 +17,7 @@ store), so your local stack runs.
 ## 2. The agent's environment on this machine
 
 ```
-hdf gosite init --move-env
+hdf project init --move-env
 ```
 
 `init` reads the name and the Claude access from `hdf/profile.yml`, so it
@@ -44,5 +44,5 @@ this machine if `hdf doctor` says it is missing (step 6 of
 [New machine](new-machine.md)).
 
 If `init` reports `kept .devcontainer/...`, the files in git are older than
-your `hdf`. Run `hdf gosite init --force`, review the diff and commit it on
+your `hdf`. Run `hdf project init --force`, review the diff and commit it on
 the work branch.

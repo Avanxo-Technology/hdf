@@ -231,7 +231,7 @@ func TestInitFullAndIdempotent(t *testing.T) {
 		t.Fatal("Go version must follow deploy/Dockerfile.dev")
 	}
 	compose := read(t, filepath.Join(dc, "compose.yml"))
-	for _, want := range []string{"name: hdf-site-a", `HDF_INTERNAL_HOSTS: "hdf-agent-mongo hdf-agent-redis cms"`, "name: hdf-agents", "${HDF_WORKSPACE:?run hdf gosite init}/.git/hooks:/workspace/.git/hooks:ro", "127.0.0.1:${HDF_APP_PORT", "../.hdf:/workspace/.hdf"} {
+	for _, want := range []string{"name: hdf-site-a", `HDF_INTERNAL_HOSTS: "hdf-agent-mongo hdf-agent-redis cms"`, "name: hdf-agents", "${HDF_WORKSPACE:?run hdf project init}/.git/hooks:/workspace/.git/hooks:ro", "127.0.0.1:${HDF_APP_PORT", "../.hdf:/workspace/.hdf"} {
 		if !strings.Contains(compose, want) {
 			t.Fatalf("compose.yml lacks %q", want)
 		}

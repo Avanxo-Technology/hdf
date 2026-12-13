@@ -2,6 +2,8 @@ package pack
 
 import (
 	"os"
+
+	"github.com/Avanxo-Technology/hdf/cli/internal/config"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,7 +17,7 @@ func TestForgesRender(t *testing.T) {
 		if f.TokenEnv == "" || f.TokenHelp == nil || len(f.Hosts) == 0 || f.Image == "" {
 			t.Fatalf("forge %s: every field is needed", name)
 		}
-		files, base, err := renderAgent("site-a", name, AgentSpec{})
+		files, base, err := renderAgent("site-a", name, AgentSpec{}, config.Hosts{})
 		if err != nil {
 			t.Fatalf("forge %s: %v", name, err)
 		}

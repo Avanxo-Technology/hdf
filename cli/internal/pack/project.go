@@ -224,7 +224,10 @@ func (g *Project) Init(ctx context.Context, o InitOptions) error {
 	}
 
 	// 6. Files in the repository.
-	files, base, err := renderAgent(name, forgeName, spec)
+	// A profile that does not read leaves the list empty: the check at the
+	// end reports the profile.
+	hosts, _ := config.LoadHosts(dir)
+	files, base, err := renderAgent(name, forgeName, spec, hosts)
 	if err != nil {
 		return err
 	}
@@ -518,7 +521,7 @@ func free(port int) bool {
 
 // renderAgent renders the files hdf owns in .devcontainer/ (paths relative
 // to it) and returns them with the tag of the base image they build.
-func renderAgent(name, forgeName string, spec AgentSpec) (map[string][]byte, string, error) {
+func renderAgent(name, forgeName string, spec AgentSpec, hosts config.Hosts) (map[string][]byte, string, error) {
 	forge, err := forgeOf(forgeName)
 	if err != nil {
 		return nil, "", err
@@ -551,6 +554,7 @@ func renderAgent(name, forgeName string, spec AgentSpec) (map[string][]byte, str
 	if err != nil {
 		return nil, "", err
 	}
+	files[allowlistFile] = allowlistText(hosts)
 	// The base image's tag follows its files: a change builds a new image.
 	h := sha256.New()
 	var names []string

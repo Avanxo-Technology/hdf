@@ -51,6 +51,10 @@ ARG HDF_AGENT_BASE
 FROM ${HDF_AGENT_BASE}
 ```
 
+When the project's pages or tools need hosts beyond the organization's (a
+CDN, fonts), add them: `hdf firewall add <url>`. See
+[The agent's firewall](firewall.md).
+
 ## 4. The agent's environment
 
 ```

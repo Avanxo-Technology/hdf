@@ -11,16 +11,17 @@
 # sudo, and no-new-privileges stops it from gaining capabilities.
 set -euo pipefail
 
-WORKSPACE="${HDF_WORKSPACE:-/workspace}"
 BASE_LIST=/etc/hdf/base-allowlist.txt
+# The profiles' hosts: hdf writes this file on the developer's machine from
+# hdf/org-profile.yml and hdf/profile.yml, and mounts it read-only. The
+# entrypoint never reads the profiles in /workspace: the agent can write there.
+PROFILE_LIST=/etc/hdf/allowlist.txt
 DNS_CONF=/etc/hdf/dnsmasq.conf
 SET=hdf-allowed
 
 hosts() {
   grep -vE '^[[:space:]]*(#|$)' "$BASE_LIST"
-  for f in "$WORKSPACE/hdf/org-profile.yml" "$WORKSPACE/hdf/profile.yml"; do
-    [ -f "$f" ] && yq -r '(.isolation.network_allowlist // []) + (.data.authorized_destinations // []) | .[]' "$f" 2>/dev/null
-  done
+  [ -f "$PROFILE_LIST" ] && grep -vE '^[[:space:]]*(#|$)' "$PROFILE_LIST"
   for h in ${HDF_INTERNAL_HOSTS:-}; do echo "$h"; done
   # The tracker's hosts, from its adapter (hdf project init writes them).
   for h in ${HDF_TRACKER_HOSTS:-}; do echo "$h"; done

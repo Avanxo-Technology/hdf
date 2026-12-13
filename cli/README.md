@@ -198,8 +198,8 @@ copies the agent's keys; the old stack stays until
    keeps them read-only for code and infrastructure (rule 19), and
    `hdf task move` there writes only as the specialist.
 8. Writes `.devcontainer/` (`base/` with the base image, `compose.yml`,
-   `devcontainer.json`). The files are hdf's: a file that differs is
-   replaced.
+   `devcontainer.json`, and `allowlist.txt` with the profiles' hosts). The
+   files are hdf's: a file that differs is replaced.
 9. Writes `.devcontainer/.env` (port, paths and the base image tag of this
    machine) and makes git ignore it, `.hdf/` (activity and screenshots,
    shared with the container) and `.claude/settings.local.json`.
@@ -274,6 +274,28 @@ A new forge is one entry in `forges` (`cli/internal/pack/forge.go`); CI builds
 the base image of every entry. What the agent may do on the forge (no merge,
 no approval) is the HDF core's guard: it covers `gh` and `glab`.
 
+## Firewall
+
+```
+hdf firewall list [--dir .]          # every host the agent may reach, and where it comes from
+hdf firewall add URL [--dir .]       # the URL's host, in isolation.network_allowlist of hdf/profile.yml
+hdf firewall remove HOST [--dir .]
+```
+
+The organization decides in its profile which hosts its projects may add:
+`hdf firewall add` refuses a host that equals or matches none of the
+organization's `isolation.network_allowlist` (`*` = any characters), as the
+HDF core's `check-profile` does. An organization without that key lets
+projects add any host. See [The agent's firewall](../docs/firewall.md).
+
+hdf writes the profiles' exact hosts (`isolation.network_allowlist` and
+`data.authorized_destinations` of both profiles; patterns open nothing) to
+`.devcontainer/allowlist.txt`, which the container mounts read-only: the
+entrypoint never reads the profiles in the agent's workspace, where the
+agent can write. `hdf project check` fails while the file does not match the
+profiles. `add` and `remove` refuse in a Claude session (`HDF_AGENT_ROLE`
+set). A change reaches the agent at its next start.
+
 ## The agent container
 
 ```
@@ -302,7 +324,7 @@ renaming the project (a new stack) needs a new login.
 | | |
 | --- | --- |
 | User | `agente`, no sudo, `no-new-privileges` |
-| Outbound | Anthropic, the forge's hosts, the tracker's hosts (from its adapter), the profile's hosts (`isolation.network_allowlist`), the project's services. Nothing else: no `host.docker.internal`, no other project's services |
+| Outbound | Anthropic, the forge's hosts, the tracker's hosts (from its adapter), the profiles' hosts (`.devcontainer/allowlist.txt`, read-only; see Firewall), the project's services. Nothing else: no `host.docker.internal`, no other project's services |
 | Entrypoint | hdf's, mounted read-only: the project's Dockerfile cannot change the firewall |
 | Project folder | the agent's own clone (`own_clone`) or the developer's checkout; `.git/hooks` read-only; the developer's `.env` is not there. `.hdf/` is the developer's, so `hdf watch` and the specialist see activity and screenshots |
 | Its app | `http://localhost:<port>` on the developer's machine, when `x-hdf-agent.port` is set |

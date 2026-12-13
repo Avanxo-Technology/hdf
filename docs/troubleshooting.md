@@ -26,6 +26,9 @@ the agent of the project.
 | `this machine uses … but … is not in PATH` | the engine you chose was removed or is not in this terminal's `PATH` | install it again, or `hdf engine use <name>` |
 | `repository.forge is gitlab: hdf supports github` | hdf has no entry for that forge yet | add the forge to `cli/internal/pack/forge.go` ([CLI reference](../cli/README.md#forges)); the HDF core's guard already covers GitLab |
 | `the agent's firewall has the forge hosts …` | the profile changed `repository.forge` | `hdf project init` |
+| `the organization's profile does not let projects reach …` | `hdf firewall add` with a host outside the organization's `isolation.network_allowlist` | ask your organization to add the host or a pattern for it ([The agent's firewall](firewall.md)) |
+| `.devcontainer/allowlist.txt differ …` | `hdf/profile.yml` was edited by hand | `hdf project init`, then commit |
+| a page in the agent's browser lacks fonts or scripts | their hosts are not on the agent's list | `hdf firewall list`, then `hdf firewall add <url>` |
 | `.env ... --move-env` | the project's secrets are in the folder the agent would see | `hdf project init --move-env` |
 
 If something else fails, run the command again with its output and open an

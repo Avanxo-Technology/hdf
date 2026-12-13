@@ -98,6 +98,14 @@ Use the commits that `.claude-plugin/marketplace.json` of this repository pins
 `hdf-tools` that `make install` staged are used, not the pack's pins: keep
 them on the same commits.
 
+### The agents' hosts
+
+Your organization decides which hosts its agents may reach, in
+`isolation.network_allowlist` of the profile: a host opens it for every
+agent, and a pattern says which hosts a project may add with
+`hdf firewall add`. Without the key, projects add any host. See
+[The agent's firewall](firewall.md).
+
 ### The plugin
 
 `plugins/acme-hdf/.claude-plugin/plugin.json` depends on the core and on

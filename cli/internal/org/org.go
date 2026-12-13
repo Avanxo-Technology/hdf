@@ -456,6 +456,15 @@ func (o *Orgs) prebuilt(ctx context.Context, dir, folder, name string) (bool, st
 // Dist builds the adapters of the pack in packDir into out, in the layout
 // of DistBranch. The pack's CI publishes out as that branch.
 func (o *Orgs) Dist(ctx context.Context, packDir, out string) error {
+	// The go.work that builds an adapter is in a temporary folder: relative
+	// paths would point there.
+	packDir, err := filepath.Abs(packDir)
+	if err != nil {
+		return err
+	}
+	if out, err = filepath.Abs(out); err != nil {
+		return err
+	}
 	m, err := ReadManifest(packDir)
 	if err != nil {
 		return err
@@ -488,6 +497,10 @@ func (o *Orgs) Dist(ctx context.Context, packDir, out string) error {
 // build compiles one adapter for systems into outFor(system), against the
 // hdf CLI's own module (a go.work, so the pack needs no fixed version of it).
 func (o *Orgs) build(ctx context.Context, moddir, name string, systems []string, outFor func(string) string) error {
+	moddir, err := filepath.Abs(moddir)
+	if err != nil {
+		return err
+	}
 	if o.Source == "" {
 		return errors.New("Go and the hdf source are not installed (make install in the cli folder of the hdf repository)")
 	}

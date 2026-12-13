@@ -159,10 +159,14 @@ func Check(dir string) error {
 		for _, b := range []struct {
 			path string
 			list []string
-		}{{"github.branches.work", setup.WorkBranches}, {"github.branches.qa", setup.QABranches}} {
+		}{{"repository.branches.work", setup.WorkBranches}, {"repository.branches.qa", setup.QABranches}} {
 			if len(b.list) == 0 || slices.Contains(b.list, "REQUIRED") {
 				add("hdf/profile.yml: set %s; it is REQUIRED until the project names its branches (rules 4 and 5)", b.path)
 			}
+		}
+		// The agent's keys, tools and firewall are GitHub's (GH_TOKEN, gh).
+		if setup.Forge != "github" {
+			add("repository.forge is %s: hdf gosite supports github only for now", setup.Forge)
 		}
 	}
 

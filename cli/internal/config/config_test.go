@@ -32,7 +32,7 @@ func TestLoadSetup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Setup{Name: "site-a", Repo: "acme/site-a", WorkBranches: []string{"feature/*", "fix/*"}, QABranches: []string{"development"},
+	want := Setup{Name: "site-a", Forge: "github", Repo: "acme/site-a", WorkBranches: []string{"feature/*", "fix/*"}, QABranches: []string{"development"},
 		HostRole: "specialist", AgentWorkspace: WorkspaceOwnClone, AgentAuth: AuthSession,
 		Tracker: "plane", TrackerConfig: map[string]string{"host": "plane.example.test", "project": "42", "workspace": "acme", "bots": "b"},
 		AgentName: "HDF Agent", AgentEmail: "agent@example.test"}
@@ -45,6 +45,14 @@ func TestLoadSetup(t *testing.T) {
 	if err != nil || s.AgentWorkspace != WorkspaceCheckout || s.HostRole != "" || s.AgentAuth != AuthAPIKey || s.ProjectAgentAuth || !reflect.DeepEqual(s.WorkBranches, []string{"REQUIRED"}) || s.QABranches != nil {
 		t.Fatalf("got %+v %v", s, err)
 	}
+
+	// The repository block wins over the old github block, in each file.
+	s, err = LoadSetup(profiles(t,
+		"repository: { forge: gitlab, branches: { qa: development } }\ngithub: { branches: { qa: old, work: [\"feature/*\"] } }\n",
+		"meta: {}\nrepository: { repo: group/site }\ngithub: { repo: old/site }\n"))
+	if err != nil || s.Forge != "gitlab" || s.Repo != "group/site" || !reflect.DeepEqual(s.QABranches, []string{"development"}) || !reflect.DeepEqual(s.WorkBranches, []string{"feature/*"}) {
+		t.Fatalf("got %+v %v", s, err)
+	}
 }
 
 func TestLoadSetupRejects(t *testing.T) {
@@ -52,8 +60,8 @@ func TestLoadSetupRejects(t *testing.T) {
 		{"isolation: { agent_workspace: shared }\n", "agent_workspace"},
 		{"isolation: { host_role: generator }\n", "host_role"},
 		{"isolation: { agent_auth: codex }\n", "agent_auth"},
-		{"github: { branches: { work: [1] } }\n", "github.branches.work"},
-		{"github: { branches: { qa: { name: x } } }\n", "github.branches.qa"},
+		{"github: { branches: { work: [1] } }\n", "repository.branches.work"},
+		{"repository: { branches: { qa: { name: x } } }\n", "repository.branches.qa"},
 	} {
 		if _, err := LoadSetup(profiles(t, "meta: {}\n", c.proj)); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Fatalf("%q: err = %v", c.proj, err)

@@ -220,7 +220,7 @@ func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
 		return err
 	}
 	// Commits made by the agent carry its own name, apart from the people's
-	// (github.agent_author).
+	// (repository.agent_author).
 	email := setup.AgentEmail
 	if email == "" {
 		email = "hdf-agent@localhost"

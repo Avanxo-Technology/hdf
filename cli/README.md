@@ -145,8 +145,11 @@ Running `init` again keeps credentials, ports, files and the agent's clone.
 `check` lists what keeps the agent from starting, and `hdf agent up` runs it
 before it starts the container:
 
-- the profile names the agent's branches (`github.branches.work` and `.qa` are
-  not `REQUIRED`; a value can be a pattern such as `feature/*`);
+- the profile names the agent's branches (`repository.branches.work` and `.qa` are
+  not `REQUIRED`; a value can be a pattern such as `feature/*`; the old
+  `github.*` block is still read);
+- the forge is GitHub (`repository.forge`, default `github`): the agent's keys,
+  tools and firewall are GitHub's for now;
 - the tracker's adapter is installed, and `.devcontainer/.env` gives the
   container the adapter and the tracker's hosts it names (`HDF_ADAPTERS`,
   `HDF_TRACKER_HOSTS`; a profile that changes the tracker needs `init` again);

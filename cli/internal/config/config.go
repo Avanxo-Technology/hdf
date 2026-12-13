@@ -164,9 +164,11 @@ const (
 type Setup struct {
 	// Name is meta.name of the project profile ("" when it is not set).
 	Name string
-	// Repo is github.repo (owner/name).
+	// Forge is repository.forge: where the code is hosted (default github).
+	Forge string
+	// Repo is repository.repo (owner/name).
 	Repo string
-	// WorkBranches and QABranches are github.branches.work and .qa. A value
+	// WorkBranches and QABranches are repository.branches.work and .qa. A value
 	// can be a branch name or a pattern such as feature/*. "REQUIRED" means
 	// the profile authority has not set it.
 	WorkBranches []string
@@ -186,7 +188,7 @@ type Setup struct {
 	Tracker       string
 	TrackerConfig map[string]string
 	// AgentName and AgentEmail sign the agent's commits
-	// (github.agent_author.name and .email).
+	// (repository.agent_author.name and .email).
 	AgentName, AgentEmail string
 }
 
@@ -194,23 +196,29 @@ type rawSetup struct {
 	Meta struct {
 		Name string `yaml:"name"`
 	} `yaml:"meta"`
-	Github struct {
-		Repo        string `yaml:"repo"`
-		AgentAuthor struct {
-			Name  string `yaml:"name"`
-			Email string `yaml:"email"`
-		} `yaml:"agent_author"`
-		Branches struct {
-			Work any `yaml:"work"`
-			QA   any `yaml:"qa"`
-		} `yaml:"branches"`
-	} `yaml:"github"`
+	Repository rawRepo `yaml:"repository"`
+	// Github is the block's old name: a profile that still has it fails.
+	Github    any `yaml:"github"`
 	Isolation struct {
 		HostRole       string `yaml:"host_role"`
 		AgentWorkspace string `yaml:"agent_workspace"`
 		AgentAuth      string `yaml:"agent_auth"`
 	} `yaml:"isolation"`
 	Workflow rawTracker `yaml:"workflow"`
+}
+
+// rawRepo is the repository block of a profile.
+type rawRepo struct {
+	Forge       string `yaml:"forge"`
+	Repo        string `yaml:"repo"`
+	AgentAuthor struct {
+		Name  string `yaml:"name"`
+		Email string `yaml:"email"`
+	} `yaml:"agent_author"`
+	Branches struct {
+		Work any `yaml:"work"`
+		QA   any `yaml:"qa"`
+	} `yaml:"branches"`
 }
 
 // rawTracker is the tracker part of workflow in a profile.
@@ -248,23 +256,30 @@ func LoadSetup(projectDir string) (Setup, error) {
 	if err := readYAML(filepath.Join(projectDir, "hdf", "profile.yml"), &proj); err != nil {
 		return Setup{}, err
 	}
+	for f, r := range map[string]rawSetup{"org-profile.yml": org, "profile.yml": proj} {
+		if r.Github != nil {
+			return Setup{}, fmt.Errorf("hdf/%s: the github block is not read any more: move it to repository (HDF core 0.4.0)", f)
+		}
+	}
+	pr, or := proj.Repository, org.Repository
 	s := Setup{
 		Name:             proj.Meta.Name,
-		Repo:             firstStr(proj.Github.Repo, org.Github.Repo),
+		Forge:            firstStr(pr.Forge, or.Forge, "github"),
+		Repo:             firstStr(pr.Repo, or.Repo),
 		HostRole:         firstStr(proj.Isolation.HostRole, org.Isolation.HostRole),
 		AgentWorkspace:   firstStr(proj.Isolation.AgentWorkspace, org.Isolation.AgentWorkspace),
 		AgentAuth:        firstStr(proj.Isolation.AgentAuth, org.Isolation.AgentAuth),
 		ProjectAgentAuth: proj.Isolation.AgentAuth != "",
 		Tracker:          firstStr(proj.Workflow.Tracker, org.Workflow.Tracker),
 		TrackerConfig:    trackerConfig(org.Workflow, proj.Workflow),
-		AgentName:        firstStr(proj.Github.AgentAuthor.Name, org.Github.AgentAuthor.Name, "HDF Agent"),
-		AgentEmail:       firstStr(proj.Github.AgentAuthor.Email, org.Github.AgentAuthor.Email),
+		AgentName:        firstStr(pr.AgentAuthor.Name, or.AgentAuthor.Name, "HDF Agent"),
+		AgentEmail:       firstStr(pr.AgentAuthor.Email, or.AgentAuthor.Email),
 	}
 	var err error
-	if s.WorkBranches, err = branches("github.branches.work", proj.Github.Branches.Work, org.Github.Branches.Work); err != nil {
+	if s.WorkBranches, err = branches("repository.branches.work", pr.Branches.Work, or.Branches.Work); err != nil {
 		return Setup{}, err
 	}
-	if s.QABranches, err = branches("github.branches.qa", proj.Github.Branches.QA, org.Github.Branches.QA); err != nil {
+	if s.QABranches, err = branches("repository.branches.qa", pr.Branches.QA, or.Branches.QA); err != nil {
 		return Setup{}, err
 	}
 	switch s.AgentWorkspace {

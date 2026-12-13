@@ -14,11 +14,12 @@ the agent of the project.
 | `GH_TOKEN, HDF_PLANE_TOKEN missing` (or your tracker's token) | the agent has no keys on this machine | `hdf gosite keys` ([Keys](keys.md)) |
 | `the agent has no Claude login` | `session` without a token or a login | `claude setup-token` and `hdf gosite keys`, or `hdf agent login` |
 | `remove ANTHROPIC_API_KEY` | `session` with a Console key set | `hdf gosite keys` offers to remove it |
-| `github.branches.work ... REQUIRED` | the project has not named the agent's branches | set them in `hdf/profile.yml` |
+| `repository.branches.work ... REQUIRED` | the project has not named the agent's branches | set them in `hdf/profile.yml` |
 | `only a person writes as specialist` | `hdf task move --fn specialist` with a bot token | export your own token ([New machine](new-machine.md), step 5) |
 | `no Plane token: set HDF_PLANE_TOKEN` (or your tracker's) | the shell has no token | start the terminal again after step 5 of [New machine](new-machine.md) |
 | `the hdf command is not in PATH` (Claude says it at session start) | the plugin runs, but `hdf` is not installed or not in `PATH` | [New machine](new-machine.md), step 3, then start Claude Code again |
 | `hdf: command not found` in a Claude session | Claude Code started without the `PATH` | start Claude Code from a terminal with `~/.config/hdf/bin` in `PATH` |
+| `repository.forge is gitlab: hdf gosite supports github only for now` | the profile names another forge | the agent environment needs GitHub today; the HDF core's guard already covers GitLab |
 | `.env ... --move-env` | the project's secrets are in the folder the agent would see | `hdf gosite init --move-env` |
 
 If something else fails, run the command again with its output and open an

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,7 +14,7 @@ import (
 )
 
 const orgProfile = `meta: { level: org }
-github:
+repository:
   branches:
     work: REQUIRED
     qa: REQUIRED
@@ -28,7 +29,7 @@ isolation:
 `
 
 const projectProfile = `meta: { level: project }
-github:
+repository:
   branches:
     work: ["feature/*", "fix/*"]
     qa: development
@@ -143,8 +144,19 @@ func TestCheckReportsWhatIsMissing(t *testing.T) {
 
 	// Branches left REQUIRED by the organization and not set by the project.
 	problems := notReady(t, Check(dir))
-	if len(problems) != 2 || !strings.Contains(problems[0], "github.branches.work") || !strings.Contains(problems[1], "github.branches.qa") {
+	if len(problems) != 2 || !strings.Contains(problems[0], "repository.branches.work") || !strings.Contains(problems[1], "repository.branches.qa") {
 		t.Fatalf("problems %q", problems)
+	}
+
+	// A forge other than GitHub: the agent's keys and tools are GitHub's.
+	if err := os.WriteFile(filepath.Join(dir, "hdf", "profile.yml"), []byte("meta: { level: project }\nrepository: { forge: gitlab }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if problems := notReady(t, Check(dir)); !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "supports github only") }) {
+		t.Fatalf("problems %q", problems)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hdf", "profile.yml"), []byte("meta: { level: project }\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	// A compose file from before the agent's workspace, and a host session

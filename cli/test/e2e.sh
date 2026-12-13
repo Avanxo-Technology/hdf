@@ -96,7 +96,8 @@ check "runs as agente" sh -c "[ \"\$(docker compose -f '$COMPOSE' exec -T -u age
 # shellcheck disable=SC2016 # expands inside the container
 check "PID 1 runs as agente, not root" inside '[ "$(awk "/^Uid:/{print \$2}" /proc/1/status)" = "$(id -u agente)" ]'
 check_not "agente cannot change the firewall" inside "iptables -F OUTPUT"
-check "the entrypoint is hdf's, read-only" sh -c "docker compose -f '$COMPOSE' exec -T -u root agent sh -c 'touch /usr/local/bin/hdf-entrypoint.sh' 2>&1 | grep -qi 'read-only'"
+check "the entrypoint is hdf's, mounted read-only" inside "awk '\$5 == \"/usr/local/bin/hdf-entrypoint.sh\" { print \$6 }' /proc/self/mountinfo | grep -q '^ro'"
+check_not "root in the container cannot change the entrypoint" sh -c "docker compose -f '$COMPOSE' exec -T -u root agent sh -c 'echo x >> /usr/local/bin/hdf-entrypoint.sh'"
 reach "GitHub API reachable" https://api.github.com
 read -ra TRACKER_HOSTS <<< "$(sed -n 's/^HDF_TRACKER_HOSTS=//p' "$P/.devcontainer/.env")"
 for h in "${TRACKER_HOSTS[@]}"; do reach "tracker host $h reachable" "https://$h"; done

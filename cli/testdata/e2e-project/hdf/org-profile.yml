@@ -1,0 +1,37 @@
+# The organization profile of the e2e project (ORG_PROFILE replaces it).
+meta: { level: org, name: e2e-org }
+repository:
+  forge: github
+  branches: { work: REQUIRED, qa: REQUIRED, prod: main }
+  agent_author: { name: HDF Agent, email: hdf-agent@example.test }
+workflow:
+  tracker: Plane
+  tracker_adapter: plane
+  tracker_host: api.plane.so
+  tracker_project_id: e2e
+  timezone: America/Bogota
+  states:
+    backlog: planned
+    planning: planned
+    ready: scheduled
+    executing: in_progress
+    evaluating: in_progress
+    awaiting_review: in_progress
+    internal_acceptance: in_progress
+    delivery: done
+    verdict: done
+    closure: done
+    blocked: blocked
+    cancelled: cancelled
+  blocked_counts_in_wip: true
+  require_task_before_work: true
+  require_hp_before_execution: true
+telemetry:
+  sink: plane-internal-notes
+  marker: hdf:v1
+limits:
+  wip_limit_hp: REQUIRED
+isolation:
+  host_role: specialist
+  agent_workspace: own_clone
+  agent_auth: session

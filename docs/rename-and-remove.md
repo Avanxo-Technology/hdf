@@ -20,8 +20,8 @@ hdf project remove --name <old-name>
 
 ```
 hdf agent down
-hdf project remove --restore-env            # keeps the database
-hdf project remove --restore-env --drop-data # also deletes the agent's database
+hdf project remove --restore-env            # keeps the project's volumes (its databases)
+hdf project remove --restore-env --drop-data # also deletes them
 ```
 
 - `--restore-env` puts the project's `.env` back in the folder.
@@ -47,8 +47,8 @@ again. Uninstall its plugin in Claude Code too (`claude plugin list`).
    use them again.
 2. In each project: `hdf agent down` and
    `hdf project remove --restore-env --drop-data`.
-3. Shared infrastructure: `hdf infra down`, then remove the Docker network
-   `hdf-agents` and the images `hdf-agent-gosite:*`.
+3. Remove the images `hdf-agent-base:*` and `hdf-agent-*`
+   (`docker image ls 'hdf-agent*'`).
 4. Delete `~/.config/hdf` (with the organization packs) and the `PATH` and
    token lines in `~/.zshrc`.
 5. Remove the plugins: `claude plugin list` shows them. Uninstall each one of

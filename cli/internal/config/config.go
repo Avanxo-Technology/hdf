@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -165,9 +164,6 @@ const (
 type Setup struct {
 	// Name is meta.name of the project profile ("" when it is not set).
 	Name string
-	// Stack is project.stack: the kind of project (e.g. gosite); "" when the
-	// profile does not say.
-	Stack string
 	// Forge is repository.forge: where the code is hosted (default github).
 	Forge string
 	// Repo is repository.repo (owner/name).
@@ -200,9 +196,6 @@ type rawSetup struct {
 	Meta struct {
 		Name string `yaml:"name"`
 	} `yaml:"meta"`
-	Project struct {
-		Stack string `yaml:"stack"`
-	} `yaml:"project"`
 	Repository rawRepo `yaml:"repository"`
 	// Github is the block's old name: a profile that still has it fails.
 	Github    any `yaml:"github"`
@@ -271,7 +264,6 @@ func LoadSetup(projectDir string) (Setup, error) {
 	pr, or := proj.Repository, org.Repository
 	s := Setup{
 		Name:             proj.Meta.Name,
-		Stack:            firstStr(proj.Project.Stack, org.Project.Stack),
 		Forge:            firstStr(pr.Forge, or.Forge, "github"),
 		Repo:             firstStr(pr.Repo, or.Repo),
 		HostRole:         firstStr(proj.Isolation.HostRole, org.Isolation.HostRole),
@@ -481,29 +473,6 @@ func RecordAgentAuth(projectDir, value string) error {
 	}
 	return recordKey(projectDir, "isolation", "agent_auth", value, "how the agent's Claude Code signs in (hdf project init)",
 		func(r rawSetup) bool { return r.Isolation.AgentAuth == value })
-}
-
-// ProjectStack returns project.stack of hdf/profile.yml: "" when the file or
-// the key is missing; an error when the file cannot be read.
-func ProjectStack(projectDir string) (string, error) {
-	b, err := os.ReadFile(filepath.Join(projectDir, "hdf", "profile.yml"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("profile: %w", err)
-	}
-	var r rawSetup
-	if err := yaml.Unmarshal(b, &r); err != nil {
-		return "", fmt.Errorf("hdf/profile.yml: %w", err)
-	}
-	return r.Project.Stack, nil
-}
-
-// RecordStack writes project.stack into the project profile.
-func RecordStack(projectDir, stack string) error {
-	return recordKey(projectDir, "project", "stack", stack, "the kind of project hdf sets up (hdf project init)",
-		func(r rawSetup) bool { return r.Project.Stack == stack })
 }
 
 // recordKey adds `key: value` under a top-level block of hdf/profile.yml,

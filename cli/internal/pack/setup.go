@@ -1,6 +1,7 @@
 package pack
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -233,12 +235,31 @@ func Check(dir string) error {
 		}
 	}
 
-	compose, _ := os.ReadFile(filepath.Join(dir, ".devcontainer", "compose.yml"))
-	if !strings.Contains(string(compose), "${HDF_WORKSPACE") || !strings.Contains(string(compose), "../.hdf:/workspace/.hdf") {
-		add(".devcontainer/compose.yml mounts the developer's checkout: run hdf project init --force and commit the new file")
-	}
-	if !strings.Contains(string(compose), "${HDF_ADAPTERS") || !strings.Contains(string(compose), "HDF_TRACKER_HOSTS") {
-		add(".devcontainer/compose.yml does not give the agent its tracker adapter: run hdf project init --force and commit the new file")
+	// The project's agent files, and the files hdf generates from them: a
+	// change to hdf/agent/compose.yml, to the forge or to hdf needs init.
+	if spec, serr := ReadAgentSpec(dir); serr != nil {
+		add("%v", serr)
+	} else if setupOK && forge.TokenEnv != "" {
+		files, base, rerr := renderAgent(local.Values["HDF_PROJECT"], setup.Forge, spec)
+		if rerr != nil {
+			return rerr
+		}
+		var stale []string
+		for rel, want := range files {
+			if got, err := os.ReadFile(filepath.Join(dir, ".devcontainer", rel)); err != nil || !bytes.Equal(got, want) {
+				stale = append(stale, ".devcontainer/"+rel)
+			}
+		}
+		sort.Strings(stale)
+		if len(stale) > 0 {
+			add("%s differ from what hdf generates for hdf/agent/ and the profile: run hdf project init and commit them", strings.Join(stale, ", "))
+		}
+		if local.Values["HDF_AGENT_BASE"] != base {
+			add(".devcontainer/.env names the base image %q, hdf builds %q: run hdf project init", local.Values["HDF_AGENT_BASE"], base)
+		}
+		if spec.Port > 0 && local.Values["HDF_APP_PORT"] == "" {
+			add(".devcontainer/.env has no HDF_APP_PORT for x-hdf-agent.port: run hdf project init")
+		}
 	}
 	ws := local.Values["HDF_WORKSPACE"]
 	switch {
@@ -268,7 +289,7 @@ func Check(dir string) error {
 // workspace prepares the folder the agent works in and returns its path.
 // With own_clone it clones the developer's checkout once, then points origin
 // at the same remote, so the agent fetches and pushes on its own.
-func (g *Gosite) workspace(ctx context.Context, dir, name string, setup config.Setup) (string, error) {
+func (g *Project) workspace(ctx context.Context, dir, name string, setup config.Setup) (string, error) {
 	if setup.AgentWorkspace != config.WorkspaceOwnClone {
 		return dir, nil
 	}
@@ -349,7 +370,7 @@ func hostRole(dir string) (string, error) {
 
 // unsavedWork describes work in the agent's clone that exists nowhere else:
 // uncommitted changes, or commits on no remote branch.
-func (g *Gosite) unsavedWork(ctx context.Context, ws string) string {
+func (g *Project) unsavedWork(ctx context.Context, ws string) string {
 	if !isGitDir(ws) {
 		return ""
 	}

@@ -7,7 +7,7 @@ first Docker build.
 
 | Tool | Version | Check |
 | --- | --- | --- |
-| A container engine: Docker Desktop, OrbStack, Colima or Docker Engine | running | `docker info` |
+| A container engine with the `docker` command and `docker compose` (Docker Desktop, OrbStack, Colima, Docker Engine). Tested: Docker Desktop on macOS, Docker Engine on Linux | running | `docker info` |
 | git and the GitHub CLI | any recent | `gh --version` |
 | curl and tar | any | `curl --version` |
 | Claude Code | recent | `claude --version` |
@@ -117,7 +117,6 @@ from a terminal that has the `PATH` and the token from steps 2 and 4.
 
 ```
 hdf doctor                            # tools, installed files, the pack, plugins; FIX lines say what to do
-hdf infra up && hdf infra status      # shared Mongo and Redis for the agents
 ```
 
 Run `hdf doctor --dir <project>` in a project to check it too.

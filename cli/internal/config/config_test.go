@@ -102,25 +102,3 @@ func TestRecordAgentAuth(t *testing.T) {
 		t.Fatal("unknown value")
 	}
 }
-
-func TestRecordStack(t *testing.T) {
-	dir := t.TempDir()
-	os.MkdirAll(filepath.Join(dir, "hdf"), 0o755)
-	os.WriteFile(filepath.Join(dir, "hdf", "profile.yml"), []byte("meta: { name: site-a }\n"), 0o644)
-	if err := RecordStack(dir, "gosite"); err != nil {
-		t.Fatal(err)
-	}
-	s, err := LoadSetup(profiles(t, "meta: {}\n", mustRead(t, filepath.Join(dir, "hdf", "profile.yml"))))
-	if err != nil || s.Stack != "gosite" {
-		t.Fatalf("got %+v %v", s, err)
-	}
-}
-
-func mustRead(t *testing.T, path string) string {
-	t.Helper()
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
-}

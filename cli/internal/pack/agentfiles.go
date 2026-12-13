@@ -1,0 +1,183 @@
+package pack
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// The project's agent files, in hdf/agent/ of its repository. The HDF core's
+// guard keeps the agent from changing them.
+const (
+	agentDir        = "hdf/agent"
+	agentDockerfile = "hdf/agent/Dockerfile"
+	agentCompose    = "hdf/agent/compose.yml"
+	agentSeed       = "hdf/agent/seed"
+)
+
+// AgentSpec is what a project declares about its agent: the services it
+// needs (hdf/agent/compose.yml) and, under x-hdf-agent, what the agent
+// container needs from them.
+type AgentSpec struct {
+	// HasCompose says whether hdf/agent/compose.yml exists.
+	HasCompose bool
+	// Services are the project's services: the agent's firewall lets it
+	// reach each by name.
+	Services []string
+	// Port is the app's port inside the agent container; 0 publishes none.
+	Port int
+	// Environment adds variables to the agent container.
+	Environment map[string]string
+	// Volumes are named volumes of the project for the agent, NAME:PATH.
+	Volumes []string
+	// DependsOn are services the agent starts after.
+	DependsOn []string
+	// Prepare runs once before the agent starts, in a one-off agent
+	// container without the firewall (e.g. go mod download).
+	Prepare []string
+}
+
+type rawAgentCompose struct {
+	Services map[string]any `yaml:"services"`
+	Volumes  map[string]any `yaml:"volumes"`
+	Agent    struct {
+		Port        int               `yaml:"port"`
+		Environment map[string]string `yaml:"environment"`
+		Volumes     []string          `yaml:"volumes"`
+		DependsOn   []string          `yaml:"depends_on"`
+		Prepare     []string          `yaml:"prepare"`
+	} `yaml:"x-hdf-agent"`
+}
+
+var (
+	volumeNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*$`)
+	serviceRE    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	envNameRE    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	fromBaseRE   = regexp.MustCompile(`(?i)^FROM\s+\$\{?HDF_AGENT_BASE\}?(\s|$)`)
+)
+
+// reservedEnv are prefixes of variables hdf sets in the agent container.
+var reservedEnv = []string{"HDF_", "ANTHROPIC_", "CLAUDE_"}
+
+// reservedVolumes are the agent's own volumes.
+var reservedVolumes = []string{claudeVolume}
+
+// ReadAgentSpec reads and checks the project's agent files. A problem in
+// them is an error: hdf must not start an agent from files it does not
+// understand.
+func ReadAgentSpec(dir string) (AgentSpec, error) {
+	var spec AgentSpec
+	if err := checkAgentDockerfile(dir); err != nil {
+		return spec, err
+	}
+	b, err := os.ReadFile(filepath.Join(dir, agentCompose))
+	if errors.Is(err, fs.ErrNotExist) {
+		return spec, nil
+	}
+	if err != nil {
+		return spec, err
+	}
+	spec.HasCompose = true
+	var raw rawAgentCompose
+	if err := yaml.Unmarshal(b, &raw); err != nil {
+		return spec, fmt.Errorf("%s: %w", agentCompose, err)
+	}
+	bad := func(format string, a ...any) error {
+		return fmt.Errorf("%s: %s", agentCompose, fmt.Sprintf(format, a...))
+	}
+	for name := range raw.Services {
+		if name == "agent" {
+			return spec, bad("the service agent is hdf's; declare what it needs under x-hdf-agent")
+		}
+		if !serviceRE.MatchString(name) {
+			return spec, bad("service name %q: use lowercase letters, digits, dashes and underscores", name)
+		}
+		spec.Services = append(spec.Services, name)
+	}
+	sort.Strings(spec.Services)
+	a := raw.Agent
+	if a.Port < 0 || a.Port > 65535 {
+		return spec, bad("x-hdf-agent.port %d is not a port", a.Port)
+	}
+	spec.Port = a.Port
+	spec.Environment = map[string]string{}
+	for k, v := range a.Environment {
+		if !envNameRE.MatchString(k) {
+			return spec, bad("x-hdf-agent.environment: %q is not a variable name", k)
+		}
+		for _, p := range reservedEnv {
+			if strings.HasPrefix(k, p) {
+				return spec, bad("x-hdf-agent.environment: %s is set by hdf (variables starting with %s)", k, p)
+			}
+		}
+		spec.Environment[k] = v
+	}
+	for _, v := range a.Volumes {
+		name, path, ok := strings.Cut(v, ":")
+		if !ok || !volumeNameRE.MatchString(name) {
+			return spec, bad("x-hdf-agent.volumes: %q must be NAME:PATH with a named volume, not a folder of this machine", v)
+		}
+		if slices.Contains(reservedVolumes, name) {
+			return spec, bad("x-hdf-agent.volumes: %s is the agent's own volume", name)
+		}
+		if _, declared := raw.Volumes[name]; !declared {
+			return spec, bad("x-hdf-agent.volumes: declare the volume %s under volumes:", name)
+		}
+		if strings.Contains(path, ":") {
+			return spec, bad("x-hdf-agent.volumes: %q: NAME:PATH only, without a mode", v)
+		}
+		if clean := filepath.Clean(path); !strings.HasPrefix(clean, "/home/agente/") || clean != path || strings.HasPrefix(clean, "/home/agente/.claude") {
+			return spec, bad("x-hdf-agent.volumes: %q: the path must be in /home/agente (not .claude)", v)
+		}
+		spec.Volumes = append(spec.Volumes, v)
+	}
+	for _, s := range a.DependsOn {
+		if !slices.Contains(spec.Services, s) {
+			return spec, bad("x-hdf-agent.depends_on: %s is not a service of this file", s)
+		}
+	}
+	spec.DependsOn = a.DependsOn
+	spec.Prepare = a.Prepare
+	return spec, nil
+}
+
+// checkAgentDockerfile checks that hdf/agent/Dockerfile builds on hdf's base
+// image: its last FROM (the image the agent runs) is ${HDF_AGENT_BASE}.
+// Earlier stages may build tools from any image.
+func checkAgentDockerfile(dir string) error {
+	f, err := os.Open(filepath.Join(dir, agentDockerfile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s is missing: the project writes it (FROM ${HDF_AGENT_BASE}, then its tools); see docs/agent-files.md", agentDockerfile)
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	last := ""
+	s := bufio.NewScanner(f)
+	for s.Scan() {
+		line := strings.TrimSpace(s.Text())
+		if f := strings.Fields(line); len(f) > 0 && strings.EqualFold(f[0], "FROM") {
+			last = line
+		}
+	}
+	if err := s.Err(); err != nil {
+		return err
+	}
+	switch {
+	case last == "":
+		return fmt.Errorf("%s has no FROM ${HDF_AGENT_BASE}", agentDockerfile)
+	case !fromBaseRE.MatchString(last):
+		return fmt.Errorf("%s: the last FROM must be ${HDF_AGENT_BASE} (hdf's base image with the firewall), not %q", agentDockerfile, last)
+	}
+	return nil
+}

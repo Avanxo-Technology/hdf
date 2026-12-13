@@ -1,0 +1,5 @@
+#!/bin/sh
+# Test data of the e2e project: one key in its Redis.
+set -eu
+"$HDF_ENGINE" compose -f "$HDF_COMPOSE_FILE" exec -T cache redis-cli SET seeded "${1:-yes}" >/dev/null
+echo "seeded the cache of $HDF_PROJECT"

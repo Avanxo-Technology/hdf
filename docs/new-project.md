@@ -1,12 +1,12 @@
 # New project
 
-For a gosite project that does not have HDF yet. Do [New machine](new-machine.md)
+For a project that does not have HDF yet. Do [New machine](new-machine.md)
 first.
 
 ## 1. Work branch
 
 ```
-cd ~/gosites/<project>
+cd <project folder>
 git switch -c feature/hdf-setup
 ```
 
@@ -28,8 +28,6 @@ Then edit `hdf/profile.yml`. Set at least:
 meta:
   level: project
   name: <project>              # the agent stack takes this name
-project:
-  stack: gosite                # hdf project init records it when it recognizes the folder
 repository:
   repo: <owner>/<repo>
   branches:
@@ -42,7 +40,18 @@ workflow:
 The skill lists the other `REQUIRED` values. Do not invent them: the profile
 authority sets the ones that are blocked.
 
-## 3. The agent's environment
+## 3. The agent's files
+
+Write `hdf/agent/`: the project's tools (`Dockerfile`), its services and what
+the agent needs from them (`compose.yml`), and how to load test data
+(`seed`). See [Agent files](agent-files.md). Only the Dockerfile is required:
+
+```dockerfile
+ARG HDF_AGENT_BASE
+FROM ${HDF_AGENT_BASE}
+```
+
+## 4. The agent's environment
 
 ```
 hdf project init --move-env
@@ -57,24 +66,25 @@ in `hdf/profile.yml`. At the end it asks for the agent's keys. See
 [Keys](keys.md) for where each one comes from. When a key is not ready yet,
 press Enter; add it later with `hdf project keys`.
 
-## 4. Commit
+## 5. Commit
 
 Commit `hdf/`, `.devcontainer/`, `.claude/settings.json` and `.gitignore` on the work branch and open a
 pull request. `.devcontainer/.env` stays out of git: it has this machine's
-ports and paths.
+port and paths.
 
-## 5. Start the agent
+## 6. Start the agent
 
 ```
 hdf project check          # lists what is missing, if anything
-hdf agent up              # builds the image the first time (about 3 GB)
+hdf agent up              # builds the images the first time
 hdf agent shell           # then: hdf-claude
+hdf project seed          # test data, when the project has hdf/agent/seed
 ```
 
 With `isolation.agent_auth: session` and no token, sign the agent in once:
 `hdf agent login`.
 
-## 6. First task
+## 7. First task
 
 In Claude Code on your machine: `/hdf-tools:hdf-plan <TICKET>`. Claude
 proposes the plan; you approve each step. Then the agent works on it in its

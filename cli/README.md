@@ -108,87 +108,60 @@ architecture, and how a person starts it. The agent's firewall needs
 `NET_ADMIN` and `NET_RAW` in the container: test them with `cli/test/e2e.sh`
 before adding an engine.
 
-## Shared agent infrastructure
-
-```
-hdf infra up | down | status
-```
-
-One Mongo (`hdf-agent-mongo`) and one Redis (`hdf-agent-redis`) on the Docker
-network `hdf-agents`, for the agents of every project on this machine. They
-are separate from a developer's stack (`gosite-network`), and the network is
-internal: Mongo and Redis cannot reach the internet. Admin passwords are in
-`~/.config/hdf/infra.env` (mode 0600) and never go to an agent.
-
-Each project gets its own Mongo user (readWrite on its own database only) and
-its own Redis ACL user (its own key prefix only; `KEYS`, `FLUSHALL` and other
-dangerous commands denied). The Redis `default` user is off.
-
 ## Projects
 
-`hdf project` sets up the agent environment of a project. What it sets up
-depends on the project's **stack**, named in `project.stack` of
-`hdf/profile.yml`. When the profile does not name one, `init` looks at the
-folder's files and records the stack it recognizes; the other commands use
-the recognized stack without writing it. A stack the profile names and hdf
-does not know stops the command.
-
-| Stack | Recognized by | Sets up |
-| --- | --- | --- |
-| `gosite` | `docker-compose.yml`, `go.mod`, `cockpit/config.php`, `deploy/Dockerfile.cms` | the agent container, its database and Redis user in the shared infrastructure, its keys and test data |
-
-A new stack implements `pack.Stack` (`Detect`, `Init`, `Check`, `Keys`,
-`Seed`, `Remove`) and is added to `stacks()` in `main.go`.
-
-### Forges
-
-`repository.forge` names where the code is hosted. The forge gives the agent
-its token, the hosts its firewall lets through, and the image steps that
-install its tool and give git its credentials (HTTPS with the token: the
-agent has no SSH key). The image tag ends with the forge
-(`hdf-agent-gosite:go1.26-github`).
-
-| Forge | Token | Tool | Hosts |
-| --- | --- | --- | --- |
-| `github` | `GH_TOKEN` | `gh` | `github.com`, `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com` |
-
-A new forge is one entry in `forges` (`cli/internal/pack/forge.go`); CI builds
-the agent image of every entry. What the agent may do on the forge (no merge,
-no approval) is the HDF core's guard: it covers `gh` and `glab`.
-
-### gosite
-
 ```
-hdf project init   [--dir .] [--move-env] [--force] [--no-branch] [--app-port N --cms-port N]
+hdf project init   [--dir .] [--move-env] [--no-branch] [--app-port N]
                   [--agent-auth session|api_key] [--name NAME [--rename]]
 hdf project check  [--dir .]
 hdf project keys   [--dir .] [--all]
-hdf project seed   [--dir .] --from-container gosite-mongo [--db NAME] | --file PATH
+hdf project seed   [--dir .] [ARG...]
 hdf project remove [--dir .] [--drop-data] [--restore-env] [--drop-work]
 ```
+
+`hdf project` sets up the agent environment of any project. The project says
+what its agent needs in `hdf/agent/`, files it writes and commits (see
+[Agent files](../docs/agent-files.md)):
+
+| File | | |
+| --- | --- | --- |
+| `hdf/agent/Dockerfile` | required | the project's tools on top of hdf's base image; its last `FROM` is `${HDF_AGENT_BASE}` |
+| `hdf/agent/compose.yml` | optional | the project's services (database, cache, CMS) and, under `x-hdf-agent`, the agent's port, environment, volumes, the services it waits for, and a `prepare` command |
+| `hdf/agent/seed` | optional | an executable script that `hdf project seed` runs on this machine to load test data |
+
+hdf writes everything else in `.devcontainer/`: the base image (firewall,
+Claude Code, the forge's tool, Chromium, the plugins), the agent service,
+and the dev container settings. The project's services run in the same
+compose project as the agent (`hdf-<project>`), on its own network: each
+project has its own databases, and nothing is shared between projects.
+
+The core guard keeps the agent from changing `hdf/agent/`: a person changes
+those files, and `init` writes `.devcontainer/` again.
 
 The project name comes from `--name`, else from the name the checkout is
 already set up with, else from `meta.name` in `hdf/profile.yml`, else from the
 folder. `init` prefers `meta.name` over the checkout's name: when they differ
-it stops, because a new name makes a new agent stack (database users, ports,
-and the Claude login in the container's volume). `--rename` moves to the new
-name and copies the agent's keys; the old stack stays until
+it stops, because a new name makes a new agent stack (volumes, port, and the
+Claude login in the container's volume). `--rename` moves to the new name and
+copies the agent's keys; the old stack stays until
 `hdf project remove --name OLD`.
 
 `init`:
 
-1. Checks the folder is a gosite project and a git repository. When the
-   project profile has no `isolation.agent_auth`, records it there: the
-   `--agent-auth` flag, else the answer at the terminal, else the
-   organization's value. Commit `hdf/profile.yml` with the other files.
+1. Checks the folder is a git repository and reads `hdf/agent/`. It stops on
+   a missing Dockerfile or a `compose.yml` hdf does not accept (see Agent
+   files). When the project profile has no `isolation.agent_auth`, records
+   it there: the `--agent-auth` flag, else the answer at the terminal, else
+   the organization's value. Commit `hdf/profile.yml` with the other files.
 2. `.env` in the folder: refuses unless `--move-env`. With it, `.env` moves to
-   `~/.config/gosite/<project>.env` and a link takes its place. Compose on the
-   developer's machine follows the link; inside the agent container it leads
-   nowhere.
+   `~/.config/hdf/env/<project>.env` and a link takes its place. Compose on
+   the developer's machine follows the link; inside the agent container it
+   leads nowhere.
 3. On `main` or `development`, switches to `feature/hdf-agent`.
-4. Starts the shared infrastructure and creates the project's users. Credentials
-   go to `~/.config/hdf/projects/<project>/` (`stack.env`, `agent.env`, 0600).
-5. Picks free local ports (from 8014), different from other hdf projects.
+4. Writes the agent's keys file, `~/.config/hdf/projects/<project>/agent.env`
+   (0600).
+5. When `x-hdf-agent.port` is set, picks a free local port (from 8014),
+   different from other hdf projects.
 6. Prepares the agent's workspace as the profile asks
    (`isolation.agent_workspace`). With `own_clone` it clones the checkout once
    into `~/.config/hdf/projects/<project>/workspace` and points its `origin`
@@ -200,27 +173,27 @@ name and copies the agent's keys; the old stack stays until
    Claude sessions on this machine then run as the specialist: the core guard
    keeps them read-only for code and infrastructure (rule 19), and
    `hdf task move` there writes only as the specialist.
-8. Writes `.devcontainer/` (Dockerfile, compose.yml, devcontainer.json,
-   entrypoint with the firewall, Playwright MCP config). It never overwrites a
-   file that differs, unless `--force`.
-9. Writes `.devcontainer/.env` (ports and paths of this machine) and makes git
-   ignore it, `.hdf/` (activity and screenshots, shared with the container) and
-   `.claude/settings.local.json`.
+8. Writes `.devcontainer/` (`base/` with the base image, `compose.yml`,
+   `devcontainer.json`). The files are hdf's: a file that differs is
+   replaced.
+9. Writes `.devcontainer/.env` (port, paths and the base image tag of this
+   machine) and makes git ignore it, `.hdf/` (activity and screenshots,
+   shared with the container) and `.claude/settings.local.json`.
 10. Runs `hdf project check`. At a terminal it first asks for the agent's keys
     that are still empty (`hdf project keys`). Init succeeds only when the
     agent can start.
 
-Running `init` again keeps credentials, ports, files and the agent's clone.
+Running `init` again keeps keys, port and the agent's clone.
 
 `check` lists what keeps the agent from starting, and `hdf agent up` runs it
 before it starts the container:
 
+- `hdf/agent/` is valid, and `.devcontainer/` is what hdf generates for it
+  and the profile (else: run `init` and commit the files);
 - the profile names the agent's branches (`repository.branches.work` and `.qa` are
   not `REQUIRED`; a value can be a pattern such as `feature/*`; a profile
   with the old `github` block fails: move it to `repository`);
-- hdf knows the forge (`repository.forge`, default `github`; see Forges), and
-  `.devcontainer/.env` gives the container the forge's hosts
-  (`HDF_FORGE_HOSTS`; a profile that changes the forge needs `init --force`);
+- hdf knows the forge (`repository.forge`, default `github`; see Forges);
 - the tracker's adapter is installed, and `.devcontainer/.env` gives the
   container the adapter and the tracker's hosts it names (`HDF_ADAPTERS`,
   `HDF_TRACKER_HOSTS`; a profile that changes the tracker needs `init` again);
@@ -233,8 +206,7 @@ before it starts the container:
     `ANTHROPIC_API_KEY` fails the check: Claude Code would use it instead of
     the subscription and bill the Console.
   - `api_key`: `ANTHROPIC_API_KEY` of the client's Console workspace;
-- `.devcontainer/compose.yml` mounts the agent's workspace (an older file needs
-  `init --force`), and the workspace is the one the profile asks for;
+- the workspace is the one the profile asks for;
 - the host's sessions have the role the profile asks for.
 
 `hdf project keys` asks at the terminal for the keys that are still empty
@@ -253,8 +225,30 @@ With `session`, when `agent.env` still has an `ANTHROPIC_API_KEY`, it offers
 to remove it. Without a terminal, edit
 `~/.config/hdf/projects/<project>/agent.env` and run `hdf project check`.
 
-`remove` deletes the agent's clone too. It stops when the clone has
-uncommitted changes or commits on no remote branch, unless `--drop-work`.
+`seed` runs `hdf/agent/seed` on this machine with its arguments. The script
+gets `HDF_PROJECT`, `HDF_COMPOSE_FILE` (the stack's compose file),
+`HDF_ENGINE` (the engine's command, such as `docker`) and `HDF_WORKSPACE`.
+
+`remove` stops the stack and deletes the project's settings. The project's
+volumes (its databases) stay unless `--drop-data`. It deletes the agent's
+clone too, and stops when the clone has uncommitted changes or commits on no
+remote branch, unless `--drop-work`.
+
+### Forges
+
+`repository.forge` names where the code is hosted. The forge gives the agent
+its token, the hosts its firewall lets through, and the image steps that
+install its tool and give git its credentials (HTTPS with the token: the
+agent has no SSH key). The base image tag starts with the forge
+(`hdf-agent-base:github-<hash>`).
+
+| Forge | Token | Tool | Hosts |
+| --- | --- | --- | --- |
+| `github` | `GH_TOKEN` | `gh` | `github.com`, `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com` |
+
+A new forge is one entry in `forges` (`cli/internal/pack/forge.go`); CI builds
+the base image of every entry. What the agent may do on the forge (no merge,
+no approval) is the HDF core's guard: it covers `gh` and `glab`.
 
 ## The agent container
 
@@ -262,8 +256,20 @@ uncommitted changes or commits on no remote branch, unless `--drop-work`.
 hdf agent up [--role generator|evaluator|planner]   # or open the folder in a dev container
 hdf agent shell                                      # then: hdf-claude
 hdf agent status | down
+hdf agent base                                       # builds the base image, if this machine lacks it
 hdf agent login                                      # isolation.agent_auth: session, without a token
 ```
+
+`hdf agent up`:
+
+1. runs `hdf project check`;
+2. builds the base image when this machine does not have its tag, then the
+   project's image (`hdf/agent/Dockerfile`);
+3. makes the folders of `x-hdf-agent.volumes` belong to `agente`;
+4. runs `x-hdf-agent.prepare` in a one-off agent container without the
+   firewall (to fetch the project's dependencies from hosts the agent cannot
+   reach). A dependency the agent adds later needs another `hdf agent up`;
+5. starts the project's services and the agent, and waits for the firewall.
 
 `hdf agent login` runs `claude auth login` in a one-off agent container,
 behind the same firewall. The login stays in the stack's `claude` volume, so
@@ -272,15 +278,14 @@ renaming the project (a new stack) needs a new login.
 | | |
 | --- | --- |
 | User | `agente`, no sudo, `no-new-privileges` |
-| Outbound | Anthropic, GitHub, Go modules, the tracker's hosts (from its adapter), Google Fonts and jsDelivr (so pages look as visitors see them), the profile's hosts, its own Mongo/Redis/CMS. Nothing else: no analytics hosts, no `gosite-network`, no `host.docker.internal` |
+| Outbound | Anthropic, the forge's hosts, the tracker's hosts (from its adapter), the profile's hosts (`isolation.network_allowlist`), the project's services. Nothing else: no `host.docker.internal`, no other project's services |
+| Entrypoint | hdf's, mounted read-only: the project's Dockerfile cannot change the firewall |
 | Project folder | the agent's own clone (`own_clone`) or the developer's checkout; `.git/hooks` read-only; the developer's `.env` is not there. `.hdf/` is the developer's, so `hdf watch` and the specialist see activity and screenshots |
-| Its site | `http://localhost:<app port>` on the developer's machine (the agent runs `go run ./cmd/server`) |
-| Its CMS | `http://localhost:<cms port>`, Cockpit on the shared Mongo, memory in a file, local storage (no MinIO) |
-| Image | `node:22-bookworm-slim` with Go, about 3 GB, built once per Go version and shared by every project. No C compiler: cgo and `go test -race` need `gcc` added to the Dockerfile |
+| Its app | `http://localhost:<port>` on the developer's machine, when `x-hdf-agent.port` is set |
+| Image | `node:22-bookworm-slim` with Claude Code, the forge's tool, Chromium and Playwright MCP, plus the project's Dockerfile. No C compiler: a project that needs one adds it to its Dockerfile |
 | Browser | headless Chromium; Playwright MCP through `hdf-claude`. Screenshots in `.hdf/screenshots/` |
 | HDF plugins | `hdf` (core rules), `hdf-tools` (task guard, session brief) and the organization packs' plugins, read-only at `/opt/hdf/plugins`, loaded by `hdf-claude`. Plain `claude` in the container does not load them |
 | Tracker | only through `hdf task` and the adapter mounted read-only at `/opt/hdf/adapters` (internal notes); the agent gets no tracker MCP, which could post public comments |
-| Go modules | `hdf agent up` fetches them before the agent starts, in a one-off container without the firewall (proxy.golang.org redirects to storage.googleapis.com, which the agent cannot reach). A module the agent adds later needs another `hdf agent up` |
 
 ## Tasks
 
@@ -428,10 +433,9 @@ up/down task, left/right step (Board), `tab` view, `r` reload, `a` animation,
 ## Tests
 
 ```
-make test          # format, vet, unit tests (fake trackers, fake infrastructure)
-make test-docker   # shared infrastructure against the local Docker (hdftest-* names)
-test/e2e.sh ~/gosites/example-site gosite-mongo example-site
-                   # whole flow on a throwaway clone; removes what it creates
+make test   # format, vet, unit tests (fake trackers)
+make e2e    # whole flow on a copy of testdata/e2e-project against the local
+            # container engine; removes what it creates
 ```
 
 ## Limits
@@ -441,6 +445,5 @@ test/e2e.sh ~/gosites/example-site gosite-mongo example-site
   host that changes address stays reachable. Other names do not resolve, and
   the agent cannot use any other DNS server. Allowing a host also allows its
   subdomains.
-- Seeding uses `mongosh` (EJSON), not `mongodump`: indexes are not copied.
 - Tested on macOS (Docker Desktop, arm64) with `HDF_ENGINE: docker`. On Linux, files the agent writes in
   the shared folder belong to the container user.

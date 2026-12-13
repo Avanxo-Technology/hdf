@@ -7,7 +7,7 @@ BIN := $(HDF_CONFIG_DIR)/bin
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build install test test-docker e2e vet
+.PHONY: build install test e2e vet
 
 build:
 	go build -trimpath -ldflags '$(LDFLAGS)' -o dist/hdf .
@@ -30,10 +30,6 @@ vet:
 test: vet
 	go test ./...
 
-# Shared infrastructure against the local Docker (hdftest-* names).
-test-docker:
-	HDF_DOCKER_TESTS=1 go test -count=1 -run Docker ./internal/infra/
-
-# Whole flow on a copy of a gosite project: test/e2e.sh PROJECT_DIR
+# Whole flow on a copy of testdata/e2e-project, against the container engine.
 e2e: build
-	./test/e2e.sh $(PROJECT)
+	./test/e2e.sh

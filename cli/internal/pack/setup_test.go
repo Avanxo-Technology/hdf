@@ -35,11 +35,11 @@ repository:
     qa: development
 `
 
-// profiledProject is a gosite project with HDF profiles, an origin remote and
+// profiledProject is a project with HDF profiles, an origin remote and
 // local Claude settings of the developer.
 func profiledProject(t *testing.T, org, proj string) string {
 	t.Helper()
-	dir := gositeProject(t, "site-a")
+	dir := agentProject(t, "site-a")
 	for f, c := range map[string]string{
 		"hdf/org-profile.yml":         org,
 		"hdf/profile.yml":             proj,
@@ -90,7 +90,7 @@ func setKeys(t *testing.T, name string, keys map[string]string) {
 }
 
 func TestInitStopsUntilReadyThenPasses(t *testing.T) {
-	g, _, _, out := setup(t)
+	g, _, out := setup(t)
 	ctx := context.Background()
 	dir := profiledProject(t, orgProfile, projectProfile)
 
@@ -134,7 +134,7 @@ func TestInitStopsUntilReadyThenPasses(t *testing.T) {
 }
 
 func TestCheckReportsWhatIsMissing(t *testing.T) {
-	g, _, _, _ := setup(t)
+	g, _, _ := setup(t)
 	ctx := context.Background()
 	dir := profiledProject(t, orgProfile, "meta: { level: project }\n")
 	if err := initUntilCheck(ctx, g, InitOptions{Dir: dir, MoveEnv: true}); err != nil {
@@ -159,8 +159,7 @@ func TestCheckReportsWhatIsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A compose file from before the agent's workspace, and a host session
-	// without its role.
+	// A generated file that differs, and a host session without its role.
 	if err := os.WriteFile(filepath.Join(dir, "hdf", "profile.yml"), []byte(projectProfile), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -171,13 +170,13 @@ func TestCheckReportsWhatIsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	problems = notReady(t, Check(dir))
-	if len(problems) != 3 || !strings.Contains(problems[0], "--force") || !strings.Contains(problems[1], "tracker adapter") || !strings.Contains(problems[2], "rule 19") {
+	if len(problems) != 2 || !strings.Contains(problems[0], ".devcontainer/compose.yml differ") || !strings.Contains(problems[1], "rule 19") {
 		t.Fatalf("problems %q", problems)
 	}
 }
 
 func TestCheckFollowsTheTrackerAdapter(t *testing.T) {
-	g, _, _, out := setup(t)
+	g, _, out := setup(t)
 	dir := profiledProject(t, orgProfile, projectProfile)
 	if err := g.Init(context.Background(), InitOptions{Dir: dir, MoveEnv: true}); err == nil {
 		t.Fatal("init without keys must stop")
@@ -195,10 +194,9 @@ func TestCheckFollowsTheTrackerAdapter(t *testing.T) {
 	if !strings.Contains(local, "HDF_FORGE_HOSTS="+forgeHosts(forges["github"])+"\n") {
 		t.Fatalf(".env:\n%s", local)
 	}
-	dockerfile := read(t, filepath.Join(dir, ".devcontainer", "Dockerfile"))
-	compose := read(t, filepath.Join(dir, ".devcontainer", "compose.yml"))
-	if !strings.Contains(dockerfile, "repository.forge: github") || !strings.Contains(dockerfile, "gh auth git-credential") || !strings.Contains(compose, "-github\n") {
-		t.Fatalf("Dockerfile:\n%s\ncompose.yml:\n%s", dockerfile, compose)
+	dockerfile := read(t, filepath.Join(dir, ".devcontainer", "base", "Dockerfile"))
+	if !strings.Contains(dockerfile, "repository.forge: github") || !strings.Contains(dockerfile, "gh auth git-credential") || !strings.Contains(local, "HDF_AGENT_BASE=hdf-agent-base:github-") {
+		t.Fatalf("Dockerfile:\n%s\n.env:\n%s", dockerfile, local)
 	}
 
 	// A .env written for other forge hosts: the firewall is stale.
@@ -233,7 +231,7 @@ func TestCheckFollowsTheTrackerAdapter(t *testing.T) {
 }
 
 func TestHostRoleNeedsOwnClone(t *testing.T) {
-	g, _, _, _ := setup(t)
+	g, _, _ := setup(t)
 	org := strings.Replace(orgProfile, "agent_workspace: own_clone", "agent_workspace: checkout", 1)
 	dir := profiledProject(t, org, projectProfile)
 	problems := notReady(t, g.Init(context.Background(), InitOptions{Dir: dir, MoveEnv: true}))
@@ -249,7 +247,7 @@ func TestHostRoleNeedsOwnClone(t *testing.T) {
 }
 
 func TestRemoveKeepsUnpushedAgentWork(t *testing.T) {
-	g, _, _, _ := setup(t)
+	g, _, _ := setup(t)
 	ctx := context.Background()
 	dir := profiledProject(t, orgProfile, projectProfile)
 	if err := initUntilCheck(ctx, g, InitOptions{Dir: dir, MoveEnv: true}); err != nil {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Avanxo-Technology/hdf/cli/internal/config"
+	"github.com/Avanxo-Technology/hdf/cli/internal/engine"
 	"github.com/Avanxo-Technology/hdf/cli/internal/sys"
 )
 
@@ -69,6 +70,8 @@ type Infra struct {
 	Wait time.Duration
 	// Names defaults to DefaultNames.
 	Names *Names
+	// Engine runs the containers; the zero value is engine.Default.
+	Engine engine.Engine
 }
 
 func (i *Infra) n() Names {
@@ -104,7 +107,7 @@ func (i *Infra) secrets() (*config.EnvFile, error) {
 }
 
 func (i *Infra) docker(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
-	return i.R.Run(ctx, stdin, "docker", args...)
+	return i.R.Run(ctx, stdin, i.Engine.Or().Bin, args...)
 }
 
 func (i *Infra) exists(ctx context.Context, kind, name string) bool {

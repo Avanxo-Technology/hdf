@@ -68,6 +68,7 @@ above it:
 | `workflow.timezone` | dates in `hdf task show` and `hdf watch` |
 | `telemetry.sink`, `telemetry.marker` | where notes go (`<adapter>-internal-notes`) and their marker |
 | `isolation.*` | the agent's workspace, the role of the host's sessions, how the agent signs in to Claude |
+| `HDF_ENGINE` (machine, not profile) | the container engine on this machine (default `docker`) |
 | `project.stack` | the kind of project `hdf project` sets up (today: `gosite`); `hdf project init` records it when it recognizes the folder |
 | `repository.*` | the forge (`repository.forge`, default `github`), the agent's repository, branches and git author |
 

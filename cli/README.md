@@ -62,13 +62,30 @@ hdf doctor [--dir .]
 ```
 
 Checks this machine for HDF: `hdf` in `PATH` from `~/.config/hdf/bin`,
-Claude Code, Docker and the Linux build of `hdf` for its architecture, the
+Claude Code, the container engine and the Linux build of `hdf` for its architecture, the
 plugins and tracker adapters that `make install` puts in `~/.config/hdf`, an
 organization pack (`hdf org add`), and
 that Claude Code has those plugins installed and enabled. In a project with
 HDF profiles it also checks the tracker adapter, the person's own tracker
 token in the shell, and `hdf project check`. Each failing check prints a `FIX`
 line; the command exits 1 when any check fails. It changes nothing.
+
+## Container engine
+
+hdf runs the agent's containers with the engine that `HDF_ENGINE` names
+(default `docker`). It is a setting of the machine, not of a project: set
+it in your shell file. Docker Desktop, OrbStack, Colima and Docker Engine
+all answer to `docker`.
+
+| `HDF_ENGINE` | Command | Compose |
+| --- | --- | --- |
+| `docker` | `docker` | `docker compose` |
+
+A new engine is one entry in `engines` (`cli/internal/engine/engine.go`):
+its command, its compose, the `info` formats for its version and
+architecture, and how a person starts it. The agent's firewall needs
+`NET_ADMIN` and `NET_RAW` in the container: test them with `cli/test/e2e.sh`
+before adding an engine.
 
 ## Shared agent infrastructure
 
@@ -404,5 +421,5 @@ test/e2e.sh ~/gosites/example-site gosite-mongo example-site
   the agent cannot use any other DNS server. Allowing a host also allows its
   subdomains.
 - Seeding uses `mongosh` (EJSON), not `mongodump`: indexes are not copied.
-- Tested on macOS (Docker Desktop, arm64). On Linux, files the agent writes in
+- Tested on macOS (Docker Desktop, arm64) with `HDF_ENGINE: docker`. On Linux, files the agent writes in
   the shared folder belong to the container user.

@@ -19,6 +19,7 @@ import (
 	_ "time/tzdata" // America/Bogota on machines without a zoneinfo database
 
 	"github.com/Avanxo-Technology/hdf/cli/internal/config"
+	"github.com/Avanxo-Technology/hdf/cli/internal/engine"
 	"github.com/Avanxo-Technology/hdf/cli/internal/infra"
 	"github.com/Avanxo-Technology/hdf/cli/internal/notes"
 	"github.com/Avanxo-Technology/hdf/cli/internal/org"
@@ -110,7 +111,11 @@ func newInfra(out io.Writer) (*infra.Infra, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &infra.Infra{R: sys.Exec{}, Dir: config.Dir(), Out: out, Names: &names}, nil
+	e, err := engine.FromEnv()
+	if err != nil {
+		return nil, err
+	}
+	return &infra.Infra{R: sys.Exec{}, Dir: config.Dir(), Out: out, Names: &names, Engine: e}, nil
 }
 
 func runInfra(ctx context.Context, args []string, out io.Writer) error {
@@ -148,7 +153,7 @@ func newGosite(out io.Writer) (*pack.Gosite, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &pack.Gosite{R: sys.Exec{}, Infra: in, Names: *in.Names, Out: out, Home: home}
+	g := &pack.Gosite{R: sys.Exec{}, Infra: in, Names: *in.Names, Out: out, Home: home, Engine: in.Engine}
 	if term.IsTerminal(os.Stdin.Fd()) {
 		g.Ask = ask(out)
 	}
@@ -322,7 +327,11 @@ func runAgent(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return fmt.Errorf("unknown role %q", *role)
 	}
 	dc := func(a ...string) error {
-		cmd := exec.CommandContext(ctx, "docker", append([]string{"compose", "-f", compose}, a...)...)
+		e, err := engine.FromEnv()
+		if err != nil {
+			return err
+		}
+		cmd := exec.CommandContext(ctx, e.Bin, e.ComposeArgs(append([]string{"-f", compose}, a...)...)...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, out, errOut
 		cmd.Env = append(os.Environ(), "HDF_AGENT_ROLE="+*role)
 		return cmd.Run()
@@ -618,9 +627,13 @@ func checkFn(role, fn string) error {
 // waitFirewall waits until the agent's entrypoint has set the firewall and
 // handed over to the unprivileged user (PID 1 no longer runs as root).
 func waitFirewall(ctx context.Context, compose string) error {
+	e, err := engine.FromEnv()
+	if err != nil {
+		return err
+	}
 	for i := 0; i < 60; i++ {
-		out, err := exec.CommandContext(ctx, "docker", "compose", "-f", compose, "exec", "-T", "agent",
-			"awk", "/^Uid:/{print $2}", "/proc/1/status").Output()
+		out, err := exec.CommandContext(ctx, e.Bin, e.ComposeArgs("-f", compose, "exec", "-T", "agent",
+			"awk", "/^Uid:/{print $2}", "/proc/1/status")...).Output()
 		if err == nil {
 			if uid := strings.TrimSpace(string(out)); uid != "" && uid != "0" {
 				return nil

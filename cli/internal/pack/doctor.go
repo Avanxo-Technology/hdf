@@ -53,8 +53,9 @@ func (g *Gosite) Doctor(ctx context.Context, dir string) error {
 	line(err == nil, "Claude Code (claude) in PATH", "install Claude Code")
 
 	arch := ""
-	_, err = g.R.Run(ctx, nil, "docker", "info", "-f", "{{.ServerVersion}}")
-	line(err == nil, "Docker is running", "start Docker Desktop (or the Docker engine)")
+	e := g.Engine.Or()
+	_, err = g.R.Run(ctx, nil, e.Bin, "info", "-f", e.VersionFormat)
+	line(err == nil, e.Label+" is running (HDF_ENGINE: "+e.Name+")", e.Start)
 	if err == nil {
 		_, a, err := g.linuxBinary(ctx)
 		line(err == nil, "hdf for the agent container's Linux ("+a+")", install)

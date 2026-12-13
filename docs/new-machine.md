@@ -8,7 +8,7 @@ first Docker build.
 | Tool | Version | Check |
 | --- | --- | --- |
 | Go | the version in `cli/go.mod` (1.26 or later) | `go version` |
-| Docker Desktop (or Docker Engine) | running | `docker info` |
+| A container engine: Docker Desktop, OrbStack, Colima or Docker Engine | running | `docker info` |
 | git and the GitHub CLI | any recent | `gh --version` |
 | python3 | any 3.x | `python3 --version` |
 | Claude Code | recent | `claude --version` |

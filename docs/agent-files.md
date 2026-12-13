@@ -103,6 +103,12 @@ isolation:
   network_allowlist: [fonts.googleapis.com, fonts.gstatic.com, cdn.jsdelivr.net]
 ```
 
+A project can only narrow what its organization allows: each host must fit
+a pattern of `isolation.network_allowlist` in `hdf/org-profile.yml`
+(`hdf:hdf-check` says which ones do not). Hosts every project of the
+organization needs go in the organization's profile, where they apply to
+all its agents.
+
 ## Example: a Go site with Mongo, Redis and a PHP CMS
 
 `hdf/agent/Dockerfile`:

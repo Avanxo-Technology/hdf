@@ -219,7 +219,9 @@ func TestDistInstallsWithoutGo(t *testing.T) {
 	src := pack(t)
 	builder, _ := machine(t)
 	dist := t.TempDir()
-	if err := builder.Dist(ctx, src, dist); err != nil {
+	// As the pack's CI runs it: hdf org dist --dir . from the pack's folder.
+	t.Chdir(src)
+	if err := builder.Dist(ctx, ".", dist); err != nil {
 		t.Fatal(err)
 	}
 	for _, sys := range DistSystems {

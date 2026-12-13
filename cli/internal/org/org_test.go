@@ -99,6 +99,13 @@ func TestAddInstallsPluginsAndAdapters(t *testing.T) {
 	ctx := context.Background()
 	o, out := machine(t)
 	src := pack(t)
+	// The CLI source sits under a folder with a go.work, as in a pack's CI.
+	parent := t.TempDir()
+	if err := os.Symlink(o.Source, filepath.Join(parent, "cli")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(parent, "go.work"), "go 1.24\n\nuse ./cli\n")
+	o.Source = filepath.Join(parent, "cli")
 	if err := o.Add(ctx, src); err != nil {
 		t.Fatal(err)
 	}

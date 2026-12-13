@@ -106,10 +106,11 @@ control, outside the agent's session. A protected mechanism then executes it.
 `cli/internal/pack/agent/`). The base image has Claude Code (pinned), the
 forge's tool, Chromium, jq and yq (checksum-verified); the project adds its
 own tools and services in `hdf/agent/` ([Agent files](docs/agent-files.md)). At start, `hdf-entrypoint.sh` runs
-as root once: it limits outbound traffic to `base-allowlist.txt`, the tracker's
-hosts and the hosts in the project's `isolation.network_allowlist` and
-`data.authorized_destinations`, through a local DNS that adds each address it
-resolves. Then it drops to the unprivileged user `agente`, who has no sudo and
+as root once: it limits outbound traffic to `base-allowlist.txt`, the forge's
+and the tracker's hosts, the project's services and the profiles' hosts
+(`.devcontainer/allowlist.txt`, which hdf writes from the profiles and the
+container mounts read-only; `hdf firewall add` changes it), through a local
+DNS that adds each address it resolves. Then it drops to the unprivileged user `agente`, who has no sudo and
 runs with `no-new-privileges`, so it cannot change the firewall. See
 `cli/README.md`.
 

@@ -69,7 +69,7 @@ above it:
 | `workflow.states` | the tracker status of each HDF state |
 | `workflow.timezone` | dates in `hdf task show` and `hdf watch` |
 | `telemetry.sink`, `telemetry.marker` | where notes go (`<adapter>-internal-notes`) and their marker |
-| `isolation.*` | the agent's workspace, the role of the host's sessions, how the agent signs in to Claude |
+| `isolation.*` | the agent's workspace, the role of the host's sessions, how the agent signs in to Claude, and the hosts it may reach (`network_allowlist`: [The agent's firewall](firewall.md)) |
 | `hdf engine` (machine, not profile) | the container engine on this machine: the one in `PATH`, or the one chosen with `hdf engine use` (`HDF_ENGINE` for one shell) |
 | `repository.*` | the forge (`repository.forge`, default `github`), the agent's repository, branches and git author |
 
@@ -136,13 +136,13 @@ See [Organization packs](org-packs.md).
 ## The agent container
 
 `hdf project init` writes the project's `.devcontainer/` and this machine's
-part of the agent's environment (clone, database users, ports, keys).
+part of the agent's environment (clone, port, keys).
 `hdf agent up` starts it. In the container:
 
 - the agent runs as the user `agente`, with no sudo and `no-new-privileges`;
-- a firewall, set by root at start, allows only the base hosts (Anthropic,
-  GitHub, Go modules, fonts and CDN), the tracker's hosts and the hosts the
-  profile names;
+- a firewall, set by root at start, allows only Anthropic, the forge, the
+  tracker's hosts, the project's services and the hosts the profiles name
+  ([The agent's firewall](firewall.md));
 - the plugins and adapters are mounted read-only from `~/.config/hdf`;
 - the agent reaches the tracker only through `hdf task`; it gets no tracker
   MCP server, which could post public comments;

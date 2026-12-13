@@ -240,7 +240,8 @@ func Check(dir string) error {
 	if spec, serr := ReadAgentSpec(dir); serr != nil {
 		add("%v", serr)
 	} else if setupOK && forge.TokenEnv != "" {
-		files, base, rerr := renderAgent(local.Values["HDF_PROJECT"], setup.Forge, spec)
+		hosts, _ := config.LoadHosts(dir) // the profiles read: setupOK
+		files, base, rerr := renderAgent(local.Values["HDF_PROJECT"], setup.Forge, spec, hosts)
 		if rerr != nil {
 			return rerr
 		}

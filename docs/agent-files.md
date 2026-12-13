@@ -95,19 +95,13 @@ set -eu
 ## Hosts
 
 The agent reaches Anthropic, the forge, the tracker and the project's
-services. The project's other hosts (a package registry, fonts, a CDN its
-pages load) go in `hdf/profile.yml`:
+services. Add the project's other hosts (fonts, a CDN its pages load) with
+`hdf firewall add`, within what the organization allows. See
+[The agent's firewall](firewall.md).
 
-```yaml
-isolation:
-  network_allowlist: [fonts.googleapis.com, fonts.gstatic.com, cdn.jsdelivr.net]
 ```
-
-A project can only narrow what its organization allows: each host must fit
-a pattern of `isolation.network_allowlist` in `hdf/org-profile.yml`
-(`hdf:hdf-check` says which ones do not). Hosts every project of the
-organization needs go in the organization's profile, where they apply to
-all its agents.
+hdf firewall add https://cdn.jsdelivr.net/npm/some-lib
+```
 
 ## Example: a Go site with Mongo, Redis and a PHP CMS
 

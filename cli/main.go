@@ -47,6 +47,10 @@ const usage = `hdf: agent environments and task telemetry for HDF projects
   hdf project seed   [--dir .] [ARGS]  run the project's hdf/agent/seed (its test data)
   hdf project remove [flags]         take the project's agent environment off this machine
 
+  hdf firewall list [--dir .]        the hosts the project's agent may reach, and where each comes from
+  hdf firewall add URL [--dir .]     let the agent reach URL's host (hdf/profile.yml, within the organization's profile)
+  hdf firewall remove HOST [--dir .]
+
   hdf agent up|down|status|shell     run the project's agent container (.devcontainer/compose.yml)
   hdf agent base                     build hdf's base image of the agent (up and the dev container run it)
   hdf agent login                    sign the agent's Claude Code in to a Claude subscription (agent_auth: session)
@@ -93,6 +97,8 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) (int, error)
 		return code(runDoctor(ctx, args[1:], out))
 	case "engine":
 		return code(runEngine(ctx, args[1:], out))
+	case "firewall":
+		return code(runFirewall(args[1:], out))
 	case "org":
 		return code(runOrg(ctx, args[1:], out))
 	case "project":
@@ -179,6 +185,40 @@ func runEngine(ctx context.Context, args []string, out io.Writer) error {
 			fmt.Fprintf(out, "HDF_ENGINE=%s in this shell still overrides it.\n", env)
 		}
 		return nil
+	}
+	return errors.New(use)
+}
+
+func runFirewall(args []string, out io.Writer) error {
+	const use = "usage: hdf firewall list | add URL | remove HOST [--dir .]"
+	if len(args) == 0 {
+		return errors.New(use)
+	}
+	fs := flag.NewFlagSet("firewall "+args[0], flag.ContinueOnError)
+	dir := fs.String("dir", ".", "project folder")
+	// Flags may come before or after the URL.
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	rest := fs.Args()
+	if len(rest) > 1 {
+		if err := fs.Parse(rest[1:]); err != nil {
+			return err
+		}
+		rest = append(rest[:1], fs.Args()...)
+	}
+	g := &pack.Project{R: sys.Exec{}, Out: out}
+	switch {
+	case args[0] == "list" && len(rest) == 0:
+		return g.FirewallList(*dir)
+	case (args[0] == "add" || args[0] == "remove") && len(rest) == 1:
+		if err := pack.RefuseAgentSession(); err != nil {
+			return err
+		}
+		if args[0] == "add" {
+			return g.FirewallAdd(*dir, rest[0])
+		}
+		return g.FirewallRemove(*dir, rest[0])
 	}
 	return errors.New(use)
 }

@@ -36,6 +36,7 @@ nav:
       - New machine: new-machine.md
       - New project: new-project.md
       - Agent files: agent-files.md
+      - The agent's firewall: firewall.md
       - Existing project on a new machine: existing-project.md
       - Keys: keys.md
       - Organization packs: org-packs.md

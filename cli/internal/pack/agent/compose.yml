@@ -52,6 +52,9 @@ services:
       - ../.hdf:/workspace/.hdf
       - ./base/hdf-entrypoint.sh:/usr/local/bin/hdf-entrypoint.sh:ro
       - ./base/base-allowlist.txt:/etc/hdf/base-allowlist.txt:ro
+      # The profiles' hosts, generated on the developer's machine (hdf
+      # firewall, hdf project init): the agent cannot change them.
+      - ./allowlist.txt:/etc/hdf/allowlist.txt:ro
       - ${HDF_BIN:?run hdf project init}:/usr/local/bin/hdf:ro
       - ${HDF_PLUGINS:?run hdf project init}:/opt/hdf/plugins:ro
       - ${HDF_ADAPTERS:?run hdf project init}:/opt/hdf/adapters:ro

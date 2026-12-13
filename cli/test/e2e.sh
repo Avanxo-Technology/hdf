@@ -77,6 +77,11 @@ check "second init ends ready" "$HDF" project init --dir "$P"
 check_not "second init changes nothing" sh -c "'$HDF' project init --dir '$P' | grep -qE '(created|replaced) '"
 APP_PORT=$(sed -n 's/^HDF_APP_PORT=//p' "$P/.devcontainer/.env")
 
+echo "== firewall"
+check "hdf firewall add takes a URL and writes the project profile" sh -c "'$HDF' firewall add https://registry.npmjs.org/left-pad --dir '$P' && grep -q 'registry.npmjs.org' '$P/hdf/profile.yml' && grep -qx registry.npmjs.org '$P/.devcontainer/allowlist.txt'"
+check "hdf firewall list names each host and where it comes from" sh -c "'$HDF' firewall list --dir '$P' | grep -E 'registry.npmjs.org +project profile' && '$HDF' firewall list --dir '$P' | grep -E 'api.anthropic.com +hdf'"
+check "check passes after hdf firewall add" "$HDF" project check --dir "$P"
+
 echo "== agent up (builds the images the first time)"
 "$HDF" agent up --dir "$P"
 inside() { docker compose -f "$COMPOSE" exec -T -u agente agent sh -c "$1"; }
@@ -104,6 +109,10 @@ for h in "${TRACKER_HOSTS[@]}"; do reach "tracker host $h reachable" "https://$h
 # The keys are fake, so the call fails; it must fail at the tracker, not for want of an adapter.
 check_not "the tracker adapter is in the container" inside "hdf task list 2>&1 | grep -q 'no adapter'"
 reach "a host of the project profile reachable (jsDelivr)" https://cdn.jsdelivr.net/npm/left-pad@1.3.0/package.json
+reach "a host added with hdf firewall add reachable" https://registry.npmjs.org/left-pad
+check_not "agente cannot change the firewall list" inside "echo example.com >> /etc/hdf/allowlist.txt"
+check_not "root in the container cannot change the firewall list" sh -c "docker compose -f '$COMPOSE' exec -T -u root agent sh -c 'echo example.com >> /etc/hdf/allowlist.txt'"
+check "hdf firewall refuses inside the agent's container" sh -c "docker compose -f '$COMPOSE' exec -T -u agente -w /workspace agent hdf firewall add example.com 2>&1 | grep -q 'outside Claude sessions'"
 blocked "example.com blocked" https://example.com
 blocked "a host off every list blocked (Google Fonts)" "https://fonts.googleapis.com/css2?family=Inter"
 check "DNS goes through the local dnsmasq" inside "grep -qx 'nameserver 127.0.0.1' /etc/resolv.conf && [ \"\$(ps -o user= -C dnsmasq)\" = hdfdns ]"

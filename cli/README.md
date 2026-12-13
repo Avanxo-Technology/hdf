@@ -6,6 +6,22 @@ The CLI reaches the tracker only through an adapter (see Trackers).
 
 ## Install
 
+Without Go, from the latest release (macOS and Linux, arm64 and amd64):
+
+```
+curl -fsSL https://raw.githubusercontent.com/Avanxo-Technology/hdf/main/install.sh | sh
+export PATH="$HOME/.config/hdf/bin:$PATH"
+hdf org add <owner>/<repo>   # your organization's pack
+```
+
+`install.sh` checks the archive against the release's `checksums.txt`, puts
+`bin/`, `adapters/` and `plugins/` into `~/.config/hdf` (the rest of that
+folder stays), and runs `hdf org sync`; when that fails, the previous files
+come back. `HDF_VERSION=vX.Y.Z` picks a release. A tag `vX.Y.Z` publishes one
+(`.github/workflows/release.yml` runs `scripts/release.sh`).
+
+From the source:
+
 ```
 cd cli
 make install                 # hdf and the Linux binaries into ~/.config/hdf/bin,
@@ -15,7 +31,7 @@ export PATH="$HOME/.config/hdf/bin:$PATH"
 hdf org add <owner>/<repo>   # your organization's pack
 ```
 
-Needs Go (see `go.mod`), Docker, git and python3.
+Needs Go (see `go.mod`), a container engine, git and python3.
 
 `make install` also puts the plugins of this repository's marketplace in
 `~/.config/hdf/plugins`: `hdf-tools` and the HDF core at the commit
@@ -31,7 +47,8 @@ hdf org add <owner>/<repo> | <git URL> | <local folder>
 hdf org update [NAME]               # git pull --ff-only, then install again
 hdf org list
 hdf org remove NAME
-hdf org sync                        # install every pack again from its clone (make install runs it)
+hdf org sync                        # install every pack again from its clone (install.sh and make install run it)
+hdf org dist [--dir .] [--source CLI] OUT   # build a pack's adapters for its hdf-dist branch (the pack's CI)
 ```
 
 A pack is a git repository with `hdf-org.yml` at its root:
@@ -46,10 +63,14 @@ adapters: [adapters/jira]           # Go modules; each builds hdf-tracker-<folde
 (owner/repo means GitHub over HTTPS). It copies each plugin of the pack's
 marketplace with a relative source (`./plugins/x`) to `~/.config/hdf/plugins`;
 a plugin with a remote source (the HDF core, `hdf-tools`) must be there already
-from `make install`, which wins. It builds each adapter for this machine and
-Linux arm64 and amd64 with a `go.work` that uses this CLI's module, so the
-adapter's `go.mod` requires `github.com/Avanxo-Technology/hdf/cli
-v0.0.0` with no `replace`. An adapter name that the CLI or another pack brings
+from `install.sh` or `make install`, which wins. Each adapter comes from the
+pack's `hdf-dist` branch when that branch was built from the adapter's folder
+in the pack's last commit (see [Organization packs](../docs/org-packs.md)).
+Else `add` builds it for this machine and Linux arm64 and amd64 with a
+`go.work` that uses this CLI's module (recorded by `make install`), so the
+adapter's `go.mod` requires `github.com/Avanxo-Technology/hdf/cli v0.0.0`
+with no `replace`. When `update` cannot install the new commit, it goes back
+to the previous one. An adapter name that the CLI or another pack brings
 is refused. A pack that does not install leaves nothing behind.
 
 `add` and `update` build and run code from the pack's repository on this

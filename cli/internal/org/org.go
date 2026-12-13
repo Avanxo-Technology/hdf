@@ -55,6 +55,19 @@ type Record struct {
 // container's Linux.
 var linuxSystems = []string{"linux-arm64", "linux-amd64"}
 
+// DistBranch is the branch of a pack that holds its built adapters (hdf org
+// dist, run by the pack's CI), so that a machine without Go installs them.
+// Its layout: <adapter>/source holds the git tree of the adapter's folder it
+// was built from; <adapter>/<os>-<arch>/hdf-tracker-<adapter> the binaries.
+const DistBranch = "hdf-dist"
+
+// distRef is where a clone keeps the fetched DistBranch.
+const distRef = "refs/hdf/dist"
+
+// DistSystems are the systems hdf org dist builds for: those hdf releases
+// run on, and the agent container's Linux.
+var DistSystems = []string{"darwin-arm64", "darwin-amd64", "linux-arm64", "linux-amd64"}
+
 // Orgs installs packs into Dir (~/.config/hdf): clones in Dir/orgs/<name>,
 // plugins in Dir/plugins, adapters in Dir/adapters/<os>-<arch>.
 type Orgs struct {
@@ -190,7 +203,19 @@ func (o *Orgs) Update(ctx context.Context, name string) error {
 		o.say("%s: %s -> %s", name, old, cur)
 	}
 	src, _ := run(ctx, dir, nil, "git", "remote", "get-url", "origin")
-	return o.install(ctx, name, src)
+	err := o.install(ctx, name, src)
+	if err == nil || old == cur {
+		return err
+	}
+	// The new commit did not install: go back to the one that did, so the
+	// machine keeps its plugins and adapters.
+	if _, rerr := run(ctx, dir, nil, "git", "reset", "--quiet", "--hard", old); rerr != nil {
+		return fmt.Errorf("%w; going back to %s failed too: %v", err, old, rerr)
+	}
+	if rerr := o.install(ctx, name, src); rerr != nil {
+		return fmt.Errorf("%w; installing %s again failed too: %v", err, old, rerr)
+	}
+	return fmt.Errorf("%w; %s stays installed", err, old)
 }
 
 // Sync installs every added pack again from its clone, without fetching:
@@ -349,6 +374,10 @@ func (o *Orgs) install(ctx context.Context, name, source string) error {
 		rec.Plugins = append(rec.Plugins, e.Name)
 	}
 
+	if len(m.Adapters) > 0 {
+		// The pack's built adapters; offline, the copy of the last fetch.
+		_, _ = run(ctx, dir, nil, "git", "fetch", "--quiet", "--depth", "1", "origin", "+refs/heads/"+DistBranch+":"+distRef)
+	}
 	for _, a := range m.Adapters {
 		an := filepath.Base(filepath.Clean(a))
 		if err := tracker.ValidName(an); err != nil {
@@ -358,8 +387,13 @@ func (o *Orgs) install(ctx context.Context, name, source string) error {
 		if _, err := os.Stat(host); err == nil || slices.Contains(otherAdapters, an) {
 			return fmt.Errorf("adapter %s: hdf or another organization brings an adapter with this name", an)
 		}
-		if err := o.build(ctx, filepath.Join(dir, a), an); err != nil {
-			return err
+		built, why := o.prebuilt(ctx, dir, a, an)
+		if !built {
+			if err := o.build(ctx, filepath.Join(dir, a), an, o.systems(), func(sys string) string {
+				return filepath.Join(o.adapters(sys), tracker.AdapterFile(an))
+			}); err != nil {
+				return fmt.Errorf("adapter %s: %s, and hdf cannot build it: %w", an, why, err)
+			}
 		}
 		rec.Adapters = append(rec.Adapters, an)
 	}
@@ -381,12 +415,81 @@ func orNone(v []string) string {
 	return strings.Join(v, ", ")
 }
 
-// build compiles one adapter for this machine and the agent's Linux,
-// against the hdf CLI's own module (a go.work, so the pack needs no fixed
-// version of it).
-func (o *Orgs) build(ctx context.Context, moddir, name string) error {
+// prebuilt installs an adapter from the pack's DistBranch when it was built
+// from the adapter's folder as the clone has it. Else it says why not.
+func (o *Orgs) prebuilt(ctx context.Context, dir, folder, name string) (bool, string) {
+	want, err := run(ctx, dir, nil, "git", "rev-parse", "HEAD:"+filepath.ToSlash(filepath.Clean(folder)))
+	if err != nil {
+		return false, "its folder is not in the pack's last commit"
+	}
+	got, err := run(ctx, dir, nil, "git", "show", distRef+":"+name+"/source")
+	if err != nil {
+		return false, "the pack has no built adapters (branch " + DistBranch + ")"
+	}
+	if got != want {
+		return false, "the pack's built adapter (branch " + DistBranch + ") is for other code"
+	}
+	for _, sys := range o.systems() {
+		out := filepath.Join(o.adapters(sys), tracker.AdapterFile(name))
+		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+			return false, err.Error()
+		}
+		f, err := os.OpenFile(out, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+		if err != nil {
+			return false, err.Error()
+		}
+		cmd := exec.CommandContext(ctx, "git", "cat-file", "blob", distRef+":"+name+"/"+sys+"/"+tracker.AdapterFile(name))
+		cmd.Dir, cmd.Stdout = dir, f
+		err = cmd.Run()
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			_ = os.Remove(out)
+			return false, "the pack's built adapters (branch " + DistBranch + ") have no " + sys
+		}
+	}
+	o.say("  %s: built adapter from the pack's %s branch", name, DistBranch)
+	return true, ""
+}
+
+// Dist builds the adapters of the pack in packDir into out, in the layout
+// of DistBranch. The pack's CI publishes out as that branch.
+func (o *Orgs) Dist(ctx context.Context, packDir, out string) error {
+	m, err := ReadManifest(packDir)
+	if err != nil {
+		return err
+	}
+	for _, a := range m.Adapters {
+		an := filepath.Base(filepath.Clean(a))
+		if err := tracker.ValidName(an); err != nil {
+			return fmt.Errorf("adapter %s: %w", a, err)
+		}
+		if dirty, _ := run(ctx, packDir, nil, "git", "status", "--porcelain", "--", a); dirty != "" {
+			return fmt.Errorf("adapter %s: its folder has changes that are not committed", an)
+		}
+		tree, err := run(ctx, packDir, nil, "git", "rev-parse", "HEAD:"+filepath.ToSlash(filepath.Clean(a)))
+		if err != nil {
+			return fmt.Errorf("adapter %s: %w", an, err)
+		}
+		if err := o.build(ctx, filepath.Join(packDir, a), an, DistSystems, func(sys string) string {
+			return filepath.Join(out, an, sys, tracker.AdapterFile(an))
+		}); err != nil {
+			return fmt.Errorf("adapter %s: %w", an, err)
+		}
+		if err := os.WriteFile(filepath.Join(out, an, "source"), []byte(tree+"\n"), 0o644); err != nil {
+			return err
+		}
+		o.say("%s: %s (%s)", an, strings.Join(DistSystems, ", "), tree[:12])
+	}
+	return nil
+}
+
+// build compiles one adapter for systems into outFor(system), against the
+// hdf CLI's own module (a go.work, so the pack needs no fixed version of it).
+func (o *Orgs) build(ctx context.Context, moddir, name string, systems []string, outFor func(string) string) error {
 	if o.Source == "" {
-		return errors.New("the hdf CLI's source is not known: run make install in the cli folder of the hdf repository")
+		return errors.New("Go and the hdf source are not installed (make install in the cli folder of the hdf repository)")
 	}
 	if _, err := os.Stat(filepath.Join(o.Source, "go.mod")); err != nil {
 		return fmt.Errorf("the hdf CLI's source %s is gone: run make install in the cli folder of the hdf repository", o.Source)
@@ -406,9 +509,9 @@ func (o *Orgs) build(ctx context.Context, moddir, name string) error {
 	if err := os.WriteFile(gowork, []byte(fmt.Sprintf("go %s\n\nuse (\n\t%q\n\t%q\n)\n", goVersion, moddir, o.Source)), 0o600); err != nil {
 		return err
 	}
-	for _, sys := range o.systems() {
+	for _, sys := range systems {
 		goos, goarch, _ := strings.Cut(sys, "-")
-		out := filepath.Join(o.adapters(sys), tracker.AdapterFile(name))
+		out := outFor(sys)
 		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 			return err
 		}

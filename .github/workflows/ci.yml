@@ -13,7 +13,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Lint scripts
-        run: shellcheck plugins/hdf-tools/scripts/*.sh cli/internal/pack/gosite/devcontainer/hdf-entrypoint.sh cli/test/e2e.sh cli/scripts/*.sh cli/internal/pack/gosite/devcontainer/hdf-claude
+        run: shellcheck install.sh plugins/hdf-tools/scripts/*.sh cli/internal/pack/gosite/devcontainer/hdf-entrypoint.sh cli/test/e2e.sh cli/scripts/*.sh cli/internal/pack/gosite/devcontainer/hdf-claude
       - name: Validate JSON
         run: |
           for f in .claude-plugin/marketplace.json plugins/hdf-tools/.claude-plugin/plugin.json \
@@ -49,3 +49,8 @@ jobs:
             sed -i "s/^ARG GO_VERSION=.*/ARG GO_VERSION=$go/" "$d/Dockerfile"
             docker build "$d"
           done
+      - name: Release files and install.sh (as a tag would publish them)
+        run: |
+          scripts/release.sh v0.0.0-ci "$RUNNER_TEMP/release"
+          HDF_CONFIG_DIR="$RUNNER_TEMP/hdf-release" HDF_RELEASE_URL="file://$RUNNER_TEMP/release" sh ../install.sh
+          test "$("$RUNNER_TEMP/hdf-release/bin/hdf" version)" = v0.0.0-ci

@@ -397,7 +397,9 @@ func (o *Orgs) build(ctx context.Context, moddir, name string) error {
 	}
 	defer os.RemoveAll(work)
 	gowork := filepath.Join(work, "go.work")
-	goVersion, err := run(ctx, o.Source, nil, "go", "list", "-m", "-f", "{{.GoVersion}}")
+	// GOWORK=off: a go.work above the source (a pack under development)
+	// would list its modules too.
+	goVersion, err := run(ctx, o.Source, []string{"GOWORK=off"}, "go", "list", "-m", "-f", "{{.GoVersion}}")
 	if err != nil {
 		return err
 	}

@@ -40,4 +40,4 @@ The project profile says which one (`isolation.agent_auth`):
 ## Your own token (specialist)
 
 `hdf task` on your machine uses your own tracker token, not the bot's. See
-step 5 of [New machine](new-machine.md).
+step 4 of [New machine](new-machine.md).

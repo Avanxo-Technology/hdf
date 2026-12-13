@@ -7,36 +7,31 @@ first Docker build.
 
 | Tool | Version | Check |
 | --- | --- | --- |
-| Go | the version in `cli/go.mod` (1.26 or later) | `go version` |
 | A container engine: Docker Desktop, OrbStack, Colima or Docker Engine | running | `docker info` |
 | git and the GitHub CLI | any recent | `gh --version` |
-| python3 | any 3.x | `python3 --version` |
+| curl and tar | any | `curl --version` |
 | Claude Code | recent | `claude --version` |
 
-## 2. Get the repository
+Go is not needed. Your organization's pack may be private: then you need read
+access to it and git credentials for its forge (on GitHub: `gh auth login`
+and `gh auth setup-git`) before step 3.
+
+## 2. Install the hdf command
 
 ```
-git clone https://github.com/Avanxo-Technology/hdf.git ~/src/hdf
+curl -fsSL https://raw.githubusercontent.com/Avanxo-Technology/hdf/main/install.sh | sh
 ```
 
-Your organization's pack may be private: then you need read access to it and
-git credentials for GitHub (`gh auth login` and `gh auth setup-git`) before
-step 4.
-
-## 3. Install the hdf command
-
-```
-cd ~/src/hdf/cli
-make install
-```
-
-`make install` puts into `~/.config/hdf`:
+It downloads the latest release for your system (macOS or Linux, arm64 or
+amd64), checks it against the release's checksums, and puts into
+`~/.config/hdf`:
 
 - `bin/`: `hdf` for this machine, and the Linux builds the agent container uses;
-- `plugins/`: the HDF core (at the commit the marketplace pins) and `hdf-tools`;
-- `adapters/`: the tracker adapters that come with the CLI (Plane) for this
-  machine and Linux;
-- `source`: the folder of this CLI, which organization packs build against.
+- `plugins/`: the HDF core (at the commit the release pins) and `hdf-tools`;
+- `adapters/`: the tracker adapters that come with hdf (Plane) for this
+  machine and Linux.
+
+`HDF_VERSION=v0.1.0` before `sh` installs that release instead of the latest.
 
 Add `hdf` to your `PATH` in your shell file (`~/.zshrc`):
 
@@ -46,7 +41,21 @@ export PATH="$HOME/.config/hdf/bin:$PATH"
 
 Open a new terminal and check: `hdf version`.
 
-## 4. Add your organization's pack
+### From the source (people who change hdf or write adapters)
+
+With Go (the version in `cli/go.mod`):
+
+```
+git clone https://github.com/Avanxo-Technology/hdf.git ~/src/hdf
+cd ~/src/hdf/cli
+make install
+```
+
+`make install` builds the same files, and records the source folder in
+`~/.config/hdf/source`: organization packs whose built adapters are missing or
+behind build against it.
+
+## 3. Add your organization's pack
 
 Your organization gives you the address of its pack: its profile, its Claude
 Code plugin and its tracker adapter. You need read access to it.
@@ -57,9 +66,9 @@ hdf org list
 ```
 
 The pack's own README says what else it needs (for example, which plugin to
-install in step 6).
+install in step 5).
 
-## 5. Your own tracker token (specialist)
+## 4. Your own tracker token (specialist)
 
 `hdf task` on your machine writes as you, the specialist. It needs your own
 tracker token, in the variable the tracker's adapter names (`hdf doctor --dir
@@ -78,7 +87,20 @@ and read it in `~/.zshrc` (with your tracker's variable):
 export HDF_PLANE_TOKEN="$(security find-generic-password -a "$USER" -s hdf-tracker -w 2>/dev/null)"
 ```
 
-## 6. Install the plugins in Claude Code
+Other places that keep the token out of files work the same way: the shell
+file reads the token when the terminal starts.
+
+| Where | Store it once | Line in the shell file |
+| --- | --- | --- |
+| macOS Keychain | `security add-generic-password -a "$USER" -s hdf-tracker -w` | `export HDF_PLANE_TOKEN="$(security find-generic-password -a "$USER" -s hdf-tracker -w 2>/dev/null)"` |
+| 1Password CLI | an item `hdf-tracker` in your vault | `export HDF_PLANE_TOKEN="$(op read op://Private/hdf-tracker/credential 2>/dev/null)"` |
+| Linux (GNOME Keyring, KWallet) | `secret-tool store --label=hdf-tracker service hdf-tracker` | `export HDF_PLANE_TOKEN="$(secret-tool lookup service hdf-tracker 2>/dev/null)"` |
+| pass | `pass insert hdf/tracker` | `export HDF_PLANE_TOKEN="$(pass show hdf/tracker 2>/dev/null)"` |
+
+Never write the token itself in the shell file: other programs and backups
+read it.
+
+## 5. Install the plugins in Claude Code
 
 In Claude Code, from your organization's marketplace (the pack's README names
 it and the plugin):
@@ -89,9 +111,9 @@ it and the plugin):
 ```
 
 The HDF core and `hdf-tools` install with it as dependencies. Start Claude Code
-from a terminal that has the `PATH` and the token from steps 3 and 5.
+from a terminal that has the `PATH` and the token from steps 2 and 4.
 
-## 7. Check
+## 6. Check
 
 ```
 hdf doctor                            # tools, installed files, the pack, plugins; FIX lines say what to do
@@ -102,7 +124,8 @@ Run `hdf doctor --dir <project>` in a project to check it too.
 
 ## Keep it up to date
 
-After `git pull` in `hdf`, run `make install` again: it installs your
-organization's pack again too. `hdf org update` brings the pack's new commits.
+Run the `curl … | sh` line of step 2 again for a new release (or `git pull`
+and `make install` from the source): it installs your organization's pack
+again too. `hdf org update` brings the pack's new commits.
 Then run `hdf project init` in each project: it updates the tracker hosts and the
 adapters the agent container uses (`hdf project check` says when it is needed).

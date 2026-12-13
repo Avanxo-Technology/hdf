@@ -14,15 +14,19 @@ A private pack installs only for people with read access to it.
 
 | Command | What it does |
 | --- | --- |
-| `hdf org add SOURCE` | clone the pack into `~/.config/hdf/orgs/<name>`, copy its plugins, build its adapters |
-| `hdf org update [NAME]` | `git pull --ff-only` in the clone, then install it again (every pack without NAME) |
+| `hdf org add SOURCE` | clone the pack into `~/.config/hdf/orgs/<name>`, copy its plugins, install its adapters |
+| `hdf org update [NAME]` | `git pull --ff-only` in the clone, then install it again (every pack without NAME); when the new commit does not install, the previous one stays |
 | `hdf org list` | the packs, their commit, plugins and adapters |
 | `hdf org remove NAME` | take its plugins, adapters and clone off this machine |
-| `hdf org sync` | install every pack again from its clone, without fetching (`make install` runs it) |
+| `hdf org sync` | install every pack again from its clone, without fetching its commits (`install.sh` and `make install` run it) |
+| `hdf org dist [--dir .] [--source CLI] OUT` | build the pack's adapters for its `hdf-dist` branch (the pack's CI runs it) |
 
-`hdf org add` needs `make install` first: the HDF core and `hdf-tools` must be
-in `~/.config/hdf/plugins`, and the adapters build against the CLI's source.
-When it fails, it leaves nothing behind, so you can run it again.
+`hdf org add` needs hdf installed first (`install.sh` or `make install`): the
+HDF core and `hdf-tools` must be in `~/.config/hdf/plugins`. It installs each
+adapter from the pack's `hdf-dist` branch when that branch was built from the
+adapter's code in the pack's last commit. Else it builds the adapter with Go,
+which needs `make install` from the source; without it, it says why and
+stops. When it fails, it leaves nothing behind, so you can run it again.
 
 After `hdf org add`, install the organization's plugin in Claude Code from the
 pack's marketplace, as the pack's README says.
@@ -142,8 +146,8 @@ team the manual steps.
 
 Each folder in `adapters` is a Go module. Its name gives the program name
 (`hdf-tracker-<folder>`). It requires this repository's CLI module with no
-`replace`: `hdf org add` builds it with a `go.work` that uses the CLI source
-`make install` recorded.
+`replace`: `hdf org dist` and `hdf org add` build it with a `go.work` that
+uses the CLI source (`--source`, or the one `make install` recorded).
 
 ```
 module example.com/acme-pack/adapters/jira
@@ -188,6 +192,48 @@ not commit it.
 
 An adapter name that this repository or another pack already brings is
 refused.
+
+### Publish built adapters
+
+Machines that installed hdf with `install.sh` have no Go. They install the
+pack's adapters from its `hdf-dist` branch: for each adapter, `source` (the
+git tree of its folder) and one binary per system (`darwin-arm64`,
+`darwin-amd64`, `linux-arm64`, `linux-amd64`). `hdf org dist` builds that
+layout; the pack's CI publishes it after each push to `main`:
+
+```yaml
+  dist:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@<sha>            # the pack; keeps its token to push hdf-dist
+      - uses: actions/checkout@<sha>
+        with:
+          repository: Avanxo-Technology/hdf
+          path: hdf
+          persist-credentials: false
+      - uses: actions/setup-go@<sha>
+        with:
+          go-version-file: hdf/cli/go.mod
+      - name: Build the adapters
+        run: |
+          (cd hdf/cli && GOWORK=off go build -o "$RUNNER_TEMP/hdf" .)
+          "$RUNNER_TEMP/hdf" org dist --source hdf/cli "$RUNNER_TEMP/dist"
+      - name: Publish the hdf-dist branch
+        run: |
+          export GIT_INDEX_FILE="$RUNNER_TEMP/dist.index"
+          git --work-tree="$RUNNER_TEMP/dist" add -A
+          tree=$(git write-tree)
+          commit=$(git -c user.name="hdf dist" -c user.email="hdf-dist@invalid" commit-tree "$tree" -m "adapters of $GITHUB_SHA")
+          git push --force origin "$commit:refs/heads/hdf-dist"
+```
+
+Until the branch matches the last commit, machines without Go cannot install
+the changed adapter; `hdf org update` keeps the previous one. Anyone who can
+push to the pack can change these binaries: give push access only to the
+people who may change its code.
 
 ### Check it
 

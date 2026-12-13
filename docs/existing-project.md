@@ -40,7 +40,7 @@ hdf agent up
 
 When you trust the folder in Claude Code, it adds the organization's
 marketplace that `.claude/settings.json` declares. Install the plugin once on
-this machine if `hdf doctor` says it is missing (step 6 of
+this machine if `hdf doctor` says it is missing (step 5 of
 [New machine](new-machine.md)).
 
 If `init` reports `kept .devcontainer/...`, the files in git are older than

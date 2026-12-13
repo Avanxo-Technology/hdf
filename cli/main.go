@@ -38,6 +38,7 @@ const usage = `hdf: agent environments and task telemetry for HDF projects
   hdf doctor [--dir .]               check this machine for HDF, and the project in --dir
   hdf org add URL                    add your organization's pack (its profile, plugins and tracker adapters)
   hdf org update [NAME] | list | remove NAME
+  hdf org dist [--dir .] [--source CLI] OUT  build a pack's adapters for its hdf-dist branch (the pack's CI)
   hdf infra up|down|status           shared agent infrastructure (Mongo, Redis, network hdf-agents)
 
   hdf project init   [flags]         set up the project's agent environment (its stack: project.stack, e.g. gosite)
@@ -693,7 +694,7 @@ func orgs(out io.Writer) *org.Orgs {
 }
 
 func runOrg(ctx context.Context, args []string, out io.Writer) error {
-	const use = "usage: hdf org add URL | update [NAME] | list | remove NAME | sync"
+	const use = "usage: hdf org add URL | update [NAME] | list | remove NAME | sync | dist [--dir .] [--source CLI] OUT"
 	if len(args) == 0 {
 		return errors.New(use)
 	}
@@ -739,6 +740,25 @@ func runOrg(ctx context.Context, args []string, out io.Writer) error {
 		return o.Remove(name)
 	case "sync":
 		return o.Sync(ctx)
+	case "dist":
+		fs := flag.NewFlagSet("hdf org dist", flag.ContinueOnError)
+		fs.SetOutput(out)
+		dir := fs.String("dir", ".", "the pack's folder (a git clone)")
+		source := fs.String("source", o.Source, "the hdf CLI's source (its cli folder)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return errors.New(use)
+		}
+		if *source != "" {
+			abs, err := filepath.Abs(*source)
+			if err != nil {
+				return err
+			}
+			o.Source = abs
+		}
+		return o.Dist(ctx, *dir, fs.Arg(0))
 	}
 	return errors.New(use)
 }

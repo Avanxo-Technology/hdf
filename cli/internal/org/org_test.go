@@ -200,3 +200,71 @@ func TestGitURL(t *testing.T) {
 		t.Errorf("ssh = %s", got)
 	}
 }
+
+// publishDist makes the pack's hdf-dist branch from a dist folder, as the
+// pack's CI does.
+func publishDist(t *testing.T, packDir, dist string) {
+	t.Helper()
+	git(t, dist, "init", "-q", "-b", DistBranch)
+	git(t, dist, "add", ".")
+	git(t, dist, "commit", "-q", "-m", "adapters")
+	git(t, packDir, "fetch", "-q", dist, "+"+DistBranch+":"+DistBranch)
+}
+
+func TestDistInstallsWithoutGo(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds an adapter")
+	}
+	ctx := context.Background()
+	src := pack(t)
+	builder, _ := machine(t)
+	dist := t.TempDir()
+	if err := builder.Dist(ctx, src, dist); err != nil {
+		t.Fatal(err)
+	}
+	for _, sys := range DistSystems {
+		if !exists(t, filepath.Join(dist, "acme", sys, "hdf-tracker-acme")) {
+			t.Fatalf("dist has no %s build", sys)
+		}
+	}
+	publishDist(t, src, dist)
+
+	// A machine installed from a release: no Go source to build with.
+	o, out := machine(t)
+	o.Source = ""
+	if err := o.Add(ctx, src); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	host := runtime.GOOS + "-" + runtime.GOARCH
+	want, _ := os.ReadFile(filepath.Join(dist, "acme", host, "hdf-tracker-acme"))
+	got, err := os.ReadFile(filepath.Join(o.Dir, "adapters", host, "hdf-tracker-acme"))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("installed adapter differs from the built one: %v", err)
+	}
+	if !strings.Contains(out.String(), "built adapter from the pack's hdf-dist branch") {
+		t.Fatalf("output:\n%s", out)
+	}
+
+	// The adapter's code changes and its built copy is not published yet:
+	// without Go the update stops and says why.
+	write(t, filepath.Join(src, "adapters", "acme", "extra.go"), "package main\n")
+	git(t, src, "add", ".")
+	git(t, src, "commit", "-q", "-m", "change")
+	err = o.Update(ctx, "acme")
+	if err == nil || !strings.Contains(err.Error(), "is for other code") || !strings.Contains(err.Error(), "Go and the hdf source are not installed") || !strings.Contains(err.Error(), "stays installed") {
+		t.Fatalf("update: %v", err)
+	}
+	// The machine keeps the adapter of the commit that installed.
+	if got, err := os.ReadFile(filepath.Join(o.Dir, "adapters", host, "hdf-tracker-acme")); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("the adapter is gone after a failed update: %v", err)
+	}
+}
+
+func TestDistRefusesUncommittedAdapters(t *testing.T) {
+	src := pack(t)
+	write(t, filepath.Join(src, "adapters", "acme", "extra.go"), "package main\n")
+	o, _ := machine(t)
+	if err := o.Dist(context.Background(), src, t.TempDir()); err == nil || !strings.Contains(err.Error(), "not committed") {
+		t.Fatalf("dist: %v", err)
+	}
+}

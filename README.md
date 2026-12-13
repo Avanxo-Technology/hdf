@@ -54,8 +54,17 @@ the pack's marketplace (its own guide says how).
 
 ## Install
 
-`docs/new-machine.md`: Go, `make install` in `cli/`, then `hdf org add` and the
-organization's plugin in Claude Code. `hdf doctor` says what is missing.
+```
+curl -fsSL https://raw.githubusercontent.com/Avanxo-Technology/hdf/main/install.sh | sh
+```
+
+No Go needed: it installs the latest release (macOS and Linux, arm64 and
+amd64). Then `hdf org add` and the organization's plugin in Claude Code
+(`docs/new-machine.md`). `hdf doctor` says what is missing. From the source:
+`make install` in `cli/` (Go).
+
+A tag `vX.Y.Z` publishes a release (`.github/workflows/release.yml`,
+`cli/scripts/release.sh`).
 
 ## Set up the agent of a project
 

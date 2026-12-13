@@ -5,7 +5,7 @@ name: hdf-{{.Name}}
 services:
   agent:
     build: .
-    image: hdf-agent-gosite:go{{.GoVersion}}
+    image: hdf-agent-gosite:go{{.GoVersion}}-{{.Forge}}
     depends_on: [cms]
     cap_drop: [ALL]
     cap_add: [NET_ADMIN, NET_RAW, SETUID, SETGID]
@@ -19,6 +19,8 @@ services:
       # The tracker's adapter (hdf task) and the hosts its firewall lets through.
       HDF_ADAPTERS_DIR: /opt/hdf/adapters
       HDF_TRACKER_HOSTS: ${HDF_TRACKER_HOSTS:-}
+      # The forge's hosts (repository.forge).
+      HDF_FORGE_HOSTS: ${HDF_FORGE_HOSTS:-}
       PORT: "8080"
       COCKPIT_URL: http://cms:80
     volumes:

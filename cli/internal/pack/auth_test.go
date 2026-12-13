@@ -58,7 +58,7 @@ func TestInitRecordsAgentAuthAndChecksSession(t *testing.T) {
 	}
 
 	// A login inside the container is enough without a token.
-	setKeys(t, "site-a", map[string]string{keyGitHub: "gh", keyTracker: "pl"})
+	setKeys(t, "site-a", map[string]string{keyForge: "gh", keyTracker: "pl"})
 	noLogin(t, true)
 	if err := Check(dir); err != nil {
 		t.Fatalf("login in the volume: %v", err)
@@ -77,7 +77,7 @@ func TestInitRecordsAgentAuthAndChecksSession(t *testing.T) {
 		t.Fatalf("keys: %v\n%s", err, out)
 	}
 	env = read(t, filepath.Join(config.ProjectDir("site-a"), "agent.env"))
-	if !strings.Contains(env, keyOAuth+"=oauth-token\n") || !strings.Contains(env, keyAPI+"=\n") || !strings.Contains(env, keyGitHub+"=gh\n") {
+	if !strings.Contains(env, keyOAuth+"=oauth-token\n") || !strings.Contains(env, keyAPI+"=\n") || !strings.Contains(env, keyForge+"=gh\n") {
 		t.Fatalf("agent.env:\n%s", env)
 	}
 	if strings.Contains(out.String(), "oauth-token") {
@@ -107,7 +107,7 @@ func TestInitNameFromProfileAndRename(t *testing.T) {
 	if err := initUntilCheck(ctx, g, InitOptions{Dir: dir, MoveEnv: true}); err != nil {
 		t.Fatal(err)
 	}
-	setKeys(t, "site-a", map[string]string{keyAPI: "k", keyGitHub: "gh", keyTracker: "pl"})
+	setKeys(t, "site-a", map[string]string{keyAPI: "k", keyForge: "gh", keyTracker: "pl"})
 
 	// The profile now names the project otherwise: init stops before changing anything.
 	if err := os.WriteFile(filepath.Join(dir, "hdf", "profile.yml"), []byte(strings.Replace(projectProfile, "level: project", "level: project, name: site-b", 1)), 0o644); err != nil {
@@ -126,7 +126,7 @@ func TestInitNameFromProfileAndRename(t *testing.T) {
 		t.Fatalf("init --rename: %v\n%s", err, out)
 	}
 	env := read(t, filepath.Join(config.ProjectDir("site-b"), "agent.env"))
-	if !strings.Contains(env, keyGitHub+"=gh\n") || !strings.Contains(env, keyTracker+"=pl\n") {
+	if !strings.Contains(env, keyForge+"=gh\n") || !strings.Contains(env, keyTracker+"=pl\n") {
 		t.Fatalf("keys must be copied:\n%s", env)
 	}
 	if !strings.Contains(out.String(), "hdf project remove --name site-a") {

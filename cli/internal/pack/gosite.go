@@ -74,6 +74,8 @@ type InitOptions struct {
 // tmplData feeds the templates.
 type tmplData struct {
 	Name, GoVersion, Network, MongoHost, RedisHost string
+	// Forge names the forge; ForgeImage is its Dockerfile steps.
+	Forge, ForgeImage string
 }
 
 func (g *Gosite) say(format string, a ...any) { fmt.Fprintf(g.Out, format+"\n", a...) }
@@ -204,6 +206,16 @@ func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
 			return err
 		}
 	}
+	// The forge (repository.forge): its token, hosts and image steps. Without
+	// a profile, init renders the default forge's and check reports the rest.
+	forgeName := setup.Forge
+	if forgeName == "" {
+		forgeName = "github"
+	}
+	forge, err := forgeOf(forgeName)
+	if err != nil {
+		return err
+	}
 
 	// 1. Secrets of the developer's stack must not be visible to the agent.
 	if err := g.handleEnv(dir, name, o.MoveEnv); err != nil {
@@ -226,7 +238,7 @@ func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
 	if err := g.Infra.Up(ctx); err != nil {
 		return err
 	}
-	p, stack, agent, err := g.project(name, keyPrefix, agentKeys(setup.AgentAuth, desc.TokenEnv))
+	p, stack, agent, err := g.project(name, keyPrefix, agentKeys(setup.AgentAuth, forge.TokenEnv, desc.TokenEnv))
 	if err != nil {
 		return err
 	}
@@ -241,7 +253,7 @@ func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
 		agent.Default(k+"_EMAIL", email)
 	}
 	if oldName != "" {
-		if err := copyAgentKeys(oldName, agent, keyAPI, keyOAuth, keyGitHub, desc.TokenEnv); err != nil {
+		if err := copyAgentKeys(oldName, agent, keyAPI, keyOAuth, forge.TokenEnv, desc.TokenEnv); err != nil {
 			return err
 		}
 	}
@@ -278,7 +290,8 @@ func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
 	}
 
 	// 6. Files in the repository.
-	data := tmplData{Name: name, GoVersion: detectGoVersion(dir), Network: g.Names.Network, MongoHost: g.Names.Mongo, RedisHost: g.Names.Redis}
+	data := tmplData{Name: name, GoVersion: detectGoVersion(dir), Network: g.Names.Network, MongoHost: g.Names.Mongo, RedisHost: g.Names.Redis,
+		Forge: forgeName, ForgeImage: forge.Image}
 	if err := g.render(dir, data, o.Force); err != nil {
 		return err
 	}
@@ -292,6 +305,7 @@ func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
 	local.Set("HDF_PLUGINS", plugins)
 	local.Set("HDF_ADAPTERS", adapters)
 	local.Set("HDF_TRACKER_HOSTS", trackerHosts(desc))
+	local.Set("HDF_FORGE_HOSTS", forgeHosts(forge))
 	local.Set("HDF_WORKSPACE", ws)
 	if err := local.Write(filepath.Join(dir, ".devcontainer", ".env")); err != nil {
 		return err

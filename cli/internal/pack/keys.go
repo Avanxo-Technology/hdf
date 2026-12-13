@@ -13,16 +13,14 @@ import (
 // keyHelp says where a person gets each key of the agent. The tracker's
 // adapter explains its own token.
 func keyHelp(k string, setup config.Setup, desc tracker.Description) string {
-	switch k {
-	case keyGitHub:
+	if f, err := forgeOf(setup.Forge); err == nil && k == f.TokenEnv {
 		repo := setup.Repo
 		if repo == "" {
 			repo = "the project's repository"
 		}
-		return "GitHub token of the agent: a fine-grained token with the organization as owner and access only to " + repo + ".\n" +
-			"    Permissions: Contents and Pull requests read and write; Actions, Commit statuses and Metadata read.\n" +
-			"    Create it at https://github.com/settings/personal-access-tokens/new. If you are not an admin of the\n" +
-			"    organization, the request waits until an admin approves it."
+		return f.TokenHelp(repo)
+	}
+	switch k {
 	case desc.TokenEnv:
 		return desc.TokenHelp
 	case keyOAuth:
@@ -47,12 +45,16 @@ func (g *Gosite) askKeys(agentEnv string, setup config.Setup, all bool) (bool, e
 	if err != nil {
 		return false, err
 	}
+	forge, err := forgeOf(setup.Forge)
+	if err != nil {
+		return false, err
+	}
 	env, err := config.ReadEnv(agentEnv)
 	if err != nil {
 		return false, err
 	}
 	changed := false
-	for _, k := range agentKeys(setup.AgentAuth, desc.TokenEnv) {
+	for _, k := range agentKeys(setup.AgentAuth, forge.TokenEnv, desc.TokenEnv) {
 		cur := strings.TrimSpace(env.Values[k])
 		if cur != "" && !all {
 			continue

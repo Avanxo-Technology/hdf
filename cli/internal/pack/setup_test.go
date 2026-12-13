@@ -71,7 +71,7 @@ func notReady(t *testing.T, err error) []string {
 // fillKeys fills the agent's keys for the auth the tests' profiles use.
 func fillKeys(t *testing.T) {
 	t.Helper()
-	setKeys(t, "site-a", map[string]string{keyAPI: "filled", keyGitHub: "filled", keyTracker: "filled"})
+	setKeys(t, "site-a", map[string]string{keyAPI: "filled", keyForge: "filled", keyTracker: "filled"})
 }
 
 func setKeys(t *testing.T, name string, keys map[string]string) {
@@ -152,7 +152,7 @@ func TestCheckReportsWhatIsMissing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "hdf", "profile.yml"), []byte("meta: { level: project }\nrepository: { forge: gitlab }\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if problems := notReady(t, Check(dir)); !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "supports github only") }) {
+	if problems := notReady(t, Check(dir)); !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "repository.forge is gitlab: hdf supports github") }) {
 		t.Fatalf("problems %q", problems)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "hdf", "profile.yml"), []byte("meta: { level: project }\n"), 0o644); err != nil {
@@ -190,6 +190,27 @@ func TestCheckFollowsTheTrackerAdapter(t *testing.T) {
 	agent := read(t, filepath.Join(config.ProjectDir("site-a"), "agent.env"))
 	if !strings.Contains(local, "HDF_TRACKER_HOSTS=tracker.example.test\n") || !strings.Contains(agent, "GIT_AUTHOR_EMAIL=agent@example.test\n") {
 		t.Fatalf(".env:\n%s\nagent.env:\n%s", local, agent)
+	}
+	// The forge's hosts, tool and image tag come from repository.forge.
+	if !strings.Contains(local, "HDF_FORGE_HOSTS="+forgeHosts(forges["github"])+"\n") {
+		t.Fatalf(".env:\n%s", local)
+	}
+	dockerfile := read(t, filepath.Join(dir, ".devcontainer", "Dockerfile"))
+	compose := read(t, filepath.Join(dir, ".devcontainer", "compose.yml"))
+	if !strings.Contains(dockerfile, "repository.forge: github") || !strings.Contains(dockerfile, "gh auth git-credential") || !strings.Contains(compose, "-github\n") {
+		t.Fatalf("Dockerfile:\n%s\ncompose.yml:\n%s", dockerfile, compose)
+	}
+
+	// A .env written for other forge hosts: the firewall is stale.
+	stale := strings.Replace(local, "HDF_FORGE_HOSTS=github.com", "HDF_FORGE_HOSTS=gitlab.com", 1)
+	if err := os.WriteFile(filepath.Join(dir, ".devcontainer", ".env"), []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if p := notReady(t, Check(dir)); len(p) != 1 || !strings.Contains(p[0], "forge hosts") {
+		t.Fatalf("problems %q", p)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".devcontainer", ".env"), []byte(local), 0o644); err != nil {
+		t.Fatal(err)
 	}
 
 	// The profile moves the tracker to another host: the firewall is stale.

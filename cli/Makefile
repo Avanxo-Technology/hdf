@@ -21,6 +21,7 @@ install: build
 	scripts/build-adapters.sh $(HDF_CONFIG_DIR)/adapters
 	pwd > $(HDF_CONFIG_DIR)/source
 	HDF_CONFIG_DIR=$(HDF_CONFIG_DIR) $(BIN)/hdf org sync
+	-HDF_CONFIG_DIR=$(HDF_CONFIG_DIR) $(BIN)/hdf engine </dev/null
 	@echo "installed in $(BIN). Add it to PATH: export PATH=\"$(BIN):\$$PATH\""
 
 vet:

@@ -44,6 +44,7 @@ reference for each command and flag is `../cli/README.md`.
 | `source` | `make install` | the folder of the CLI's Go module; packs build their adapters against it |
 | `projects/<project>/` | `hdf project init` | the agent's keys (`agent.env`, mode 0600), its port and its own clone |
 | `env/<project>.env` | `hdf project init --move-env` | the developer's `.env`, moved out of the project folder |
+| `engine` | `hdf engine`, `hdf engine use` | this machine's container engine |
 | `state/` | `hdf task use` | the task chosen in each project |
 
 `make install` replaces `plugins/` and `adapters/` as a whole, then installs
@@ -69,7 +70,7 @@ above it:
 | `workflow.timezone` | dates in `hdf task show` and `hdf watch` |
 | `telemetry.sink`, `telemetry.marker` | where notes go (`<adapter>-internal-notes`) and their marker |
 | `isolation.*` | the agent's workspace, the role of the host's sessions, how the agent signs in to Claude |
-| `HDF_ENGINE` (machine, not profile) | the container engine on this machine (default `docker`) |
+| `hdf engine` (machine, not profile) | the container engine on this machine: the one in `PATH`, or the one chosen with `hdf engine use` (`HDF_ENGINE` for one shell) |
 | `repository.*` | the forge (`repository.forge`, default `github`), the agent's repository, branches and git author |
 
 ## A task, from start to end

@@ -20,7 +20,10 @@ the agent of the project.
 | `no Plane token: set HDF_PLANE_TOKEN` (or your tracker's) | the shell has no token | start the terminal again after step 4 of [New machine](new-machine.md) |
 | `the hdf command is not in PATH` (Claude says it at session start) | the plugin runs, but `hdf` is not installed or not in `PATH` | [New machine](new-machine.md), step 2, then start Claude Code again |
 | `hdf: command not found` in a Claude session | Claude Code started without the `PATH` | start Claude Code from a terminal with `~/.config/hdf/bin` in `PATH` |
-| `HDF_ENGINE "…": hdf supports docker` | the shell names an engine hdf has no entry for | unset `HDF_ENGINE`, or add the engine ([CLI reference](../cli/README.md#container-engine)) |
+| `HDF_ENGINE: container engine "…": hdf supports docker` | the shell names an engine hdf has no entry for | unset `HDF_ENGINE`, or add the engine ([CLI reference](../cli/README.md#container-engine)) |
+| `no container engine in PATH` | no engine hdf supports is installed, or the terminal lacks its `PATH` | install one the message names, or start the terminal again |
+| `several container engines in PATH` | hdf found more than one and could not ask | `hdf engine use <name>` |
+| `this machine uses … but … is not in PATH` | the engine you chose was removed or is not in this terminal's `PATH` | install it again, or `hdf engine use <name>` |
 | `repository.forge is gitlab: hdf supports github` | hdf has no entry for that forge yet | add the forge to `cli/internal/pack/forge.go` ([CLI reference](../cli/README.md#forges)); the HDF core's guard already covers GitLab |
 | `the agent's firewall has the forge hosts …` | the profile changed `repository.forge` | `hdf project init` |
 | `.env ... --move-env` | the project's secrets are in the folder the agent would see | `hdf project init --move-env` |

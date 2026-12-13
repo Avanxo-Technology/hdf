@@ -1,13 +1,13 @@
 # New machine
 
 Do these steps once per computer. They take about 20 minutes, most of it the
-first Docker build.
+first build of the agent's image.
 
 ## 1. Install the tools
 
 | Tool | Version | Check |
 | --- | --- | --- |
-| A container engine with the `docker` command and `docker compose` (Docker Desktop, OrbStack, Colima, Docker Engine). Tested: Docker Desktop on macOS, Docker Engine on Linux | running | `docker info` |
+| A container engine that hdf supports. Keep the one you have: today, any that gives the `docker` command and `docker compose` (Docker Desktop, OrbStack, Colima, Docker Engine). See [Container engine](../cli/README.md#container-engine) | running | `hdf engine`, after step 2 |
 | git and the GitHub CLI | any recent | `gh --version` |
 | curl and tar | any | `curl --version` |
 | Claude Code | recent | `claude --version` |

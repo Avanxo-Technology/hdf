@@ -40,7 +40,11 @@ type Project struct {
 	// the engine.
 	Arch string
 	// Engine runs the containers; the zero value is engine.Default.
-	Engine engine.Engine
+	// EngineFrom says where hdf took it from; EngineErr why it has none
+	// (commands that need the engine return it).
+	Engine     engine.Engine
+	EngineFrom engine.Source
+	EngineErr  error
 	// Ask reads an answer from the person at the terminal; secret hides it.
 	// nil means no terminal: init takes defaults and asks nothing.
 	Ask func(prompt string, secret bool) (string, error)
@@ -436,6 +440,9 @@ func (g *Project) branch(ctx context.Context, dir string) error {
 func (g *Project) linuxBinary(ctx context.Context) (string, string, error) {
 	arch := g.Arch
 	if arch == "" {
+		if g.EngineErr != nil {
+			return "", "", g.EngineErr
+		}
 		e := g.Engine.Or()
 		out, err := g.R.Run(ctx, nil, e.Bin, "info", "-f", e.ArchFormat)
 		if err != nil {
@@ -654,6 +661,9 @@ func (g *Project) Remove(ctx context.Context, o RemoveOptions) error {
 	}
 	if found := g.unsavedWork(ctx, workspaceDir(name)); found != "" && !o.DropWork {
 		return fmt.Errorf("the agent's workspace %s has %s: push or copy them, or run again with --drop-work", workspaceDir(name), found)
+	}
+	if g.EngineErr != nil {
+		return g.EngineErr
 	}
 	e := g.Engine.Or()
 	down := []string{"-p", "hdf-" + name, "down", "--remove-orphans"}

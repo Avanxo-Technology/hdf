@@ -93,18 +93,42 @@ line; the command exits 1 when any check fails. It changes nothing.
 
 ## Container engine
 
-hdf runs the agent's containers with the engine that `HDF_ENGINE` names
-(default `docker`). It is a setting of the machine, not of a project: set
-it in your shell file. Docker Desktop, OrbStack, Colima and Docker Engine
-all answer to `docker`.
+```
+hdf engine              # the engine of this machine, what runs it, what is in PATH
+hdf engine use NAME     # choose another
+```
 
-| `HDF_ENGINE` | Command | Compose |
-| --- | --- | --- |
-| `docker` | `docker` | `docker compose` |
+The container engine belongs to the machine, never to a project: the files
+in git (`hdf/agent/`, `.devcontainer/`) work with any engine hdf supports,
+so people with different engines work on the same project. hdf picks it in
+this order:
+
+1. `HDF_ENGINE`, for one shell;
+2. the engine kept in `~/.config/hdf/engine` (`hdf engine use`);
+3. the only supported engine in `PATH`, which hdf keeps;
+4. with several in `PATH`, the answer at the terminal, which hdf keeps.
+   Without a terminal hdf stops and says to run `hdf engine use`.
+
+`install.sh` and `make install` run `hdf engine`: they say which engine they
+found, and never stop the install when there is none. `hdf doctor` shows the
+engine, what runs it (Docker Desktop, OrbStack, a Linux host) and where the
+choice came from.
+
+hdf supports an engine by its command, not by its product:
+
+| Name | Command | Compose | Products |
+| --- | --- | --- | --- |
+| `docker` | `docker` | `docker compose` | Docker Desktop, OrbStack, Colima, Docker Engine. Tested: Docker Desktop on macOS, Docker Engine on Linux (CI) |
+
+Changing the engine does not move the agents' images and volumes: the next
+`hdf agent up` builds the images again, and the volumes (the projects'
+databases, the Claude login of `hdf agent login`) start empty. With an
+engine whose command is not `docker`, set `dev.containers.dockerPath` in VS
+Code to use the dev container.
 
 A new engine is one entry in `engines` (`cli/internal/engine/engine.go`):
-its command, its compose, the `info` formats for its version and
-architecture, and how a person starts it. The agent's firewall needs
+its command, its compose, the `info` formats for its version, architecture
+and product, what gives the command, and how a person starts it. The agent's firewall needs
 `NET_ADMIN` and `NET_RAW` in the container: test them with `cli/test/e2e.sh`
 before adding an engine.
 

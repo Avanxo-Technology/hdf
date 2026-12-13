@@ -125,7 +125,10 @@ func setup(t *testing.T) (*Gosite, *fakeInfra, *runner, *bytes.Buffer) {
 }
 
 // keyTracker is the token of the fake tracker's adapter.
-const keyTracker = "HDF_FAKE_TOKEN"
+const (
+	keyTracker = "HDF_FAKE_TOKEN"
+	keyForge   = "GH_TOKEN" // the token of the default forge, github
+)
 
 // fakeTracker answers describe for the adapter "fake" without running one.
 func fakeTracker(t *testing.T) {

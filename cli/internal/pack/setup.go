@@ -20,28 +20,28 @@ import (
 // Keys of agent.env that a person adds (hdf project keys). The tracker's
 // token is the one its adapter names (tracker.Description.TokenEnv).
 const (
-	keyGitHub    = "GH_TOKEN"
 	keyAPI       = "ANTHROPIC_API_KEY"
 	keyOAuth     = "CLAUDE_CODE_OAUTH_TOKEN"
 	claudeVolume = "claude" // compose volume with the agent's Claude login
 )
 
 // agentKeys are the agent's credentials in agent.env for an agent_auth value
-// and the tracker's token variable. With session the Claude token is
-// optional: a login inside the container (hdf agent login) does the same.
-func agentKeys(auth, trackerKey string) []string {
+// and the token variables of the forge and the tracker. With session the
+// Claude token is optional: a login inside the container (hdf agent login)
+// does the same.
+func agentKeys(auth, forgeKey, trackerKey string) []string {
 	var keys []string
 	if auth == config.AuthSession {
-		keys = []string{keyGitHub, trackerKey, keyOAuth}
+		keys = []string{forgeKey, trackerKey, keyOAuth}
 	} else {
-		keys = []string{keyAPI, keyGitHub, trackerKey}
+		keys = []string{keyAPI, forgeKey, trackerKey}
 	}
 	return slices.DeleteFunc(keys, func(k string) bool { return k == "" })
 }
 
 // requiredKeys are the keys without which the agent cannot start.
-func requiredKeys(auth, trackerKey string) []string {
-	return slices.DeleteFunc(agentKeys(auth, trackerKey), func(k string) bool { return k == keyOAuth })
+func requiredKeys(auth, forgeKey, trackerKey string) []string {
+	return slices.DeleteFunc(agentKeys(auth, forgeKey, trackerKey), func(k string) bool { return k == keyOAuth })
 }
 
 // describeTracker asks the adapter the profile names
@@ -164,10 +164,14 @@ func Check(dir string) error {
 				add("hdf/profile.yml: set %s; it is REQUIRED until the project names its branches (rules 4 and 5)", b.path)
 			}
 		}
-		// The agent's keys, tools and firewall are GitHub's (GH_TOKEN, gh).
-		if setup.Forge != "github" {
-			add("repository.forge is %s: hdf project supports github only for now", setup.Forge)
+	}
+	var forge Forge
+	if setupOK {
+		f, ferr := forgeOf(setup.Forge)
+		if ferr != nil {
+			add("%v", ferr)
 		}
+		forge = f
 	}
 
 	local, err := config.ReadEnv(filepath.Join(dir, ".devcontainer", ".env"))
@@ -203,7 +207,10 @@ func Check(dir string) error {
 		return err
 	}
 	var empty []string
-	for _, k := range requiredKeys(setup.AgentAuth, desc.TokenEnv) {
+	if forge.TokenEnv != "" && local.Values["HDF_FORGE_HOSTS"] != forgeHosts(forge) {
+		add(".devcontainer/.env: the agent's firewall has the forge hosts %q, the forge needs %q: run hdf project init", local.Values["HDF_FORGE_HOSTS"], forgeHosts(forge))
+	}
+	for _, k := range requiredKeys(setup.AgentAuth, forge.TokenEnv, desc.TokenEnv) {
 		if strings.TrimSpace(agent.Values[k]) == "" {
 			empty = append(empty, k)
 		}

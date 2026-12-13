@@ -24,6 +24,8 @@ hosts() {
   for h in ${HDF_INTERNAL_HOSTS:-}; do echo "$h"; done
   # The tracker's hosts, from its adapter (hdf project init writes them).
   for h in ${HDF_TRACKER_HOSTS:-}; do echo "$h"; done
+  # The forge's hosts (hdf project init writes them).
+  for h in ${HDF_FORGE_HOSTS:-}; do echo "$h"; done
   return 0
 }
 

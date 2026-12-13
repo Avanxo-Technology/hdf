@@ -102,6 +102,22 @@ does not know stops the command.
 A new stack implements `pack.Stack` (`Detect`, `Init`, `Check`, `Keys`,
 `Seed`, `Remove`) and is added to `stacks()` in `main.go`.
 
+### Forges
+
+`repository.forge` names where the code is hosted. The forge gives the agent
+its token, the hosts its firewall lets through, and the image steps that
+install its tool and give git its credentials (HTTPS with the token: the
+agent has no SSH key). The image tag ends with the forge
+(`hdf-agent-gosite:go1.26-github`).
+
+| Forge | Token | Tool | Hosts |
+| --- | --- | --- | --- |
+| `github` | `GH_TOKEN` | `gh` | `github.com`, `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com` |
+
+A new forge is one entry in `forges` (`cli/internal/pack/forge.go`); CI builds
+the agent image of every entry. What the agent may do on the forge (no merge,
+no approval) is the HDF core's guard: it covers `gh` and `glab`.
+
 ### gosite
 
 ```
@@ -164,12 +180,13 @@ before it starts the container:
 - the profile names the agent's branches (`repository.branches.work` and `.qa` are
   not `REQUIRED`; a value can be a pattern such as `feature/*`; a profile
   with the old `github` block fails: move it to `repository`);
-- the forge is GitHub (`repository.forge`, default `github`): the agent's keys,
-  tools and firewall are GitHub's for now;
+- hdf knows the forge (`repository.forge`, default `github`; see Forges), and
+  `.devcontainer/.env` gives the container the forge's hosts
+  (`HDF_FORGE_HOSTS`; a profile that changes the forge needs `init --force`);
 - the tracker's adapter is installed, and `.devcontainer/.env` gives the
   container the adapter and the tracker's hosts it names (`HDF_ADAPTERS`,
   `HDF_TRACKER_HOSTS`; a profile that changes the tracker needs `init` again);
-- `agent.env` has the agent's keys: `GH_TOKEN`, the tracker's token (its
+- `agent.env` has the agent's keys: the forge's token (`GH_TOKEN` on GitHub), the tracker's token (its
   adapter names it, such as `HDF_PLANE_TOKEN`), and the
   Claude access that `isolation.agent_auth` asks for:
   - `session`: a Claude subscription. Either `CLAUDE_CODE_OAUTH_TOKEN` (from
@@ -186,7 +203,7 @@ before it starts the container:
 (`--all` for every key; Enter keeps a value), says where each one comes from,
 and never prints them:
 
-- `GH_TOKEN`: a fine-grained GitHub token, made by the person who sets up the
+- the forge's token. `GH_TOKEN` on GitHub: a fine-grained token, made by the person who sets up the
   project, with the organization as owner and access only to the project's
   repository. When that person is not an organization admin, an admin
   approves the request.

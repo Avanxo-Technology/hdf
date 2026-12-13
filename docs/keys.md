@@ -5,7 +5,7 @@ The agent has its own keys, one set per project. They live in
 `hdf project keys` asks for each one with hidden input and never prints them.
 `hdf project keys --all` lets you replace keys that are set.
 
-## GitHub: `GH_TOKEN`
+## The forge's token. GitHub: `GH_TOKEN`
 
 A fine-grained token that you create:
 

@@ -11,7 +11,7 @@ the agent of the project.
 | `clone ... (you need read access to it)` | no access to the pack's repository, or git has no credentials | ask your organization for access; `gh auth login` and `gh auth setup-git` |
 | `the agent's firewall has the tracker hosts ...` | the profile changed the tracker after `init` | `hdf project init` |
 | `compose.yml ... run hdf project init --force` | `.devcontainer/` in git is older than `hdf` | `hdf project init --force`, then commit the diff |
-| `GH_TOKEN, HDF_PLANE_TOKEN missing` (or your tracker's token) | the agent has no keys on this machine | `hdf project keys` ([Keys](keys.md)) |
+| `GH_TOKEN, HDF_PLANE_TOKEN missing` (your forge's and tracker's tokens) | the agent has no keys on this machine | `hdf project keys` ([Keys](keys.md)) |
 | `the agent has no Claude login` | `session` without a token or a login | `claude setup-token` and `hdf project keys`, or `hdf agent login` |
 | `remove ANTHROPIC_API_KEY` | `session` with a Console key set | `hdf project keys` offers to remove it |
 | `repository.branches.work ... REQUIRED` | the project has not named the agent's branches | set them in `hdf/profile.yml` |
@@ -19,7 +19,8 @@ the agent of the project.
 | `no Plane token: set HDF_PLANE_TOKEN` (or your tracker's) | the shell has no token | start the terminal again after step 5 of [New machine](new-machine.md) |
 | `the hdf command is not in PATH` (Claude says it at session start) | the plugin runs, but `hdf` is not installed or not in `PATH` | [New machine](new-machine.md), step 3, then start Claude Code again |
 | `hdf: command not found` in a Claude session | Claude Code started without the `PATH` | start Claude Code from a terminal with `~/.config/hdf/bin` in `PATH` |
-| `repository.forge is gitlab: hdf project supports github only for now` | the profile names another forge | the agent environment needs GitHub today; the HDF core's guard already covers GitLab |
+| `repository.forge is gitlab: hdf supports github` | hdf has no entry for that forge yet | add the forge to `cli/internal/pack/forge.go` ([CLI reference](../cli/README.md#forges)); the HDF core's guard already covers GitLab |
+| `the agent's firewall has the forge hosts …` | the profile changed `repository.forge` | `hdf project init --force` |
 | `.env ... --move-env` | the project's secrets are in the folder the agent would see | `hdf project init --move-env` |
 
 If something else fails, run the command again with its output and open an

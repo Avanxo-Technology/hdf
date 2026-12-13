@@ -18,11 +18,6 @@ jobs:
         run: |
           for f in .claude-plugin/marketplace.json plugins/hdf-tools/.claude-plugin/plugin.json \
                    plugins/hdf-tools/hooks/hooks.json; do jq empty "$f"; done
-      - name: Build the agent devcontainer image (the gosite pack's template)
-        run: |
-          go=$(sed -n 's/^go \([0-9.]*\).*/\1/p' cli/go.mod | cut -d. -f1,2)
-          sed "s/{{.GoVersion}}/$go/" cli/internal/pack/gosite/devcontainer/Dockerfile |
-            docker build -f - cli/internal/pack/gosite/devcontainer
 
   cli:
     runs-on: ubuntu-latest
@@ -46,3 +41,11 @@ jobs:
         run: scripts/stage-plugins.sh "$RUNNER_TEMP/plugins"
       - name: Build the tracker adapters
         run: scripts/build-adapters.sh "$RUNNER_TEMP/adapters"
+      - name: Build the agent image of every forge (the gosite stack's template)
+        run: |
+          HDF_RENDER_DIR="$RUNNER_TEMP/render" go test ./internal/pack -run TestForgesRender -count=1
+          go=$(sed -n 's/^go \([0-9.]*\).*/\1/p' go.mod | cut -d. -f1,2)
+          for d in "$RUNNER_TEMP"/render/*/.devcontainer; do
+            sed -i "s/^ARG GO_VERSION=.*/ARG GO_VERSION=$go/" "$d/Dockerfile"
+            docker build "$d"
+          done

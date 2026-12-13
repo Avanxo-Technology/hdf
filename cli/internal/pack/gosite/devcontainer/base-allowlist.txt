@@ -1,16 +1,11 @@
 # Hosts every agent container needs. The tracker's hosts come from its
-# adapter (HDF_TRACKER_HOSTS). Project hosts go in the profile:
+# adapter (HDF_TRACKER_HOSTS), the forge's from hdf (HDF_FORGE_HOSTS). Project hosts go in the profile:
 # isolation.network_allowlist and data.authorized_destinations.
 # Claude Code
 api.anthropic.com
 claude.ai
 console.anthropic.com
 platform.claude.com
-# GitHub: git, gh, PR checks
-github.com
-api.github.com
-codeload.github.com
-objects.githubusercontent.com
 # Go modules
 proxy.golang.org
 sum.golang.org

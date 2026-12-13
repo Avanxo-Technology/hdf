@@ -19,7 +19,7 @@ reference for each command and flag is `../cli/README.md`.
  ┌──────────────────────────────────────────────────────────────────────┐
  │ Claude Code (read-only for code)    hdf CLI         ~/.config/hdf    │
  │  plugins: hdf, hdf-tools, org  ──>  task, watch ──> bin/ plugins/    │
- │                                     gosite, agent   adapters/ orgs/  │
+ │                                     project, agent  adapters/ orgs/  │
  │                                          │                           │
  │                                          v                           │
  │                         hdf-tracker-<name> ──> tracker (tasks, notes)│
@@ -42,7 +42,7 @@ reference for each command and flag is `../cli/README.md`.
 | `adapters/<os>-<arch>/` | `make install`, then `hdf org add` | `hdf-tracker-plane` and each pack's adapters, built for this machine and the Linux of the containers |
 | `orgs/<name>/` | `hdf org add` | the pack's clone, and `<name>.json` with what it installed |
 | `source` | `make install` | the folder of the CLI's Go module; packs build their adapters against it |
-| `projects/<project>/` | `hdf gosite init` | the agent's keys (`agent.env`, mode 0600) and the stack's settings |
+| `projects/<project>/` | `hdf project init` | the agent's keys (`agent.env`, mode 0600) and the stack's settings |
 | `state/` | `hdf task use` | the task chosen in each project |
 
 `make install` replaces `plugins/` and `adapters/` as a whole, then installs
@@ -68,6 +68,7 @@ above it:
 | `workflow.timezone` | dates in `hdf task show` and `hdf watch` |
 | `telemetry.sink`, `telemetry.marker` | where notes go (`<adapter>-internal-notes`) and their marker |
 | `isolation.*` | the agent's workspace, the role of the host's sessions, how the agent signs in to Claude |
+| `project.stack` | the kind of project `hdf project` sets up (today: `gosite`); `hdf project init` records it when it recognizes the folder |
 | `repository.*` | the forge (`repository.forge`, default `github`), the agent's repository, branches and git author |
 
 ## A task, from start to end
@@ -132,7 +133,7 @@ See [Organization packs](org-packs.md).
 
 ## The agent container
 
-`hdf gosite init` writes the project's `.devcontainer/` and this machine's
+`hdf project init` writes the project's `.devcontainer/` and this machine's
 part of the agent's environment (clone, database users, ports, keys).
 `hdf agent up` starts it. In the container:
 

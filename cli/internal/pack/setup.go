@@ -17,7 +17,7 @@ import (
 	"github.com/Avanxo-Technology/hdf/cli/tracker"
 )
 
-// Keys of agent.env that a person adds (hdf gosite keys). The tracker's
+// Keys of agent.env that a person adds (hdf project keys). The tracker's
 // token is the one its adapter names (tracker.Description.TokenEnv).
 const (
 	keyGitHub    = "GH_TOKEN"
@@ -133,14 +133,14 @@ func (e *NotReady) Error() string {
 	for _, p := range e.Problems {
 		b.WriteString("\n  - " + p)
 	}
-	b.WriteString("\nFix them, then run: hdf gosite check")
+	b.WriteString("\nFix them, then run: hdf project check")
 	return b.String()
 }
 
 // Check reports whether the agent environment of the project in dir is
 // ready: the profile names the agent's branches, the agent has its keys, the
 // container mounts the workspace the profile asks for, and the host sessions
-// have the role the profile asks for. hdf gosite init runs it at the end and
+// have the role the profile asks for. hdf project init runs it at the end and
 // hdf agent up before it starts the container. It returns *NotReady when
 // something is missing.
 func Check(dir string) error {
@@ -166,7 +166,7 @@ func Check(dir string) error {
 		}
 		// The agent's keys, tools and firewall are GitHub's (GH_TOKEN, gh).
 		if setup.Forge != "github" {
-			add("repository.forge is %s: hdf gosite supports github only for now", setup.Forge)
+			add("repository.forge is %s: hdf project supports github only for now", setup.Forge)
 		}
 	}
 
@@ -175,7 +175,7 @@ func Check(dir string) error {
 		return err
 	}
 	if len(local.Keys) == 0 {
-		add(".devcontainer/.env is missing: run hdf gosite init")
+		add(".devcontainer/.env is missing: run hdf project init")
 		return &NotReady{problems}
 	}
 
@@ -187,10 +187,10 @@ func Check(dir string) error {
 		} else {
 			desc = d
 			if got := local.Values["HDF_TRACKER_HOSTS"]; got != trackerHosts(d) {
-				add(".devcontainer/.env: the agent's firewall has the tracker hosts %q, the adapter needs %q: run hdf gosite init", got, trackerHosts(d))
+				add(".devcontainer/.env: the agent's firewall has the tracker hosts %q, the adapter needs %q: run hdf project init", got, trackerHosts(d))
 			}
 			if a := local.Values["HDF_ADAPTERS"]; a == "" {
-				add(".devcontainer/.env has no HDF_ADAPTERS: run hdf gosite init")
+				add(".devcontainer/.env has no HDF_ADAPTERS: run hdf project init")
 			} else if _, err := tracker.Lookup(a, setup.Tracker); err != nil {
 				add("the agent container has no tracker adapter: %v", err)
 			}
@@ -209,7 +209,7 @@ func Check(dir string) error {
 		}
 	}
 	if len(empty) > 0 {
-		add("%s: %s missing: run hdf gosite keys", agentEnv, strings.Join(empty, ", "))
+		add("%s: %s missing: run hdf project keys", agentEnv, strings.Join(empty, ", "))
 	}
 	if setup.AgentAuth == config.AuthSession {
 		switch {
@@ -217,25 +217,25 @@ func Check(dir string) error {
 			// Claude Code prefers the key to the subscription and bills the Console.
 			add("%s: remove %s; the profile asks for a Claude subscription (isolation.agent_auth: session), and Claude Code would use the key", agentEnv, keyAPI)
 		case strings.TrimSpace(agent.Values[keyOAuth]) == "" && !claudeLogin(dir, local.Values["HDF_PROJECT"]):
-			add("the agent has no Claude login: run hdf gosite keys and paste a token from `claude setup-token`, or log in inside the container with hdf agent login")
+			add("the agent has no Claude login: run hdf project keys and paste a token from `claude setup-token`, or log in inside the container with hdf agent login")
 		}
 	}
 
 	compose, _ := os.ReadFile(filepath.Join(dir, ".devcontainer", "compose.yml"))
 	if !strings.Contains(string(compose), "${HDF_WORKSPACE") || !strings.Contains(string(compose), "../.hdf:/workspace/.hdf") {
-		add(".devcontainer/compose.yml mounts the developer's checkout: run hdf gosite init --force and commit the new file")
+		add(".devcontainer/compose.yml mounts the developer's checkout: run hdf project init --force and commit the new file")
 	}
 	if !strings.Contains(string(compose), "${HDF_ADAPTERS") || !strings.Contains(string(compose), "HDF_TRACKER_HOSTS") {
-		add(".devcontainer/compose.yml does not give the agent its tracker adapter: run hdf gosite init --force and commit the new file")
+		add(".devcontainer/compose.yml does not give the agent its tracker adapter: run hdf project init --force and commit the new file")
 	}
 	ws := local.Values["HDF_WORKSPACE"]
 	switch {
 	case ws == "":
-		add(".devcontainer/.env has no HDF_WORKSPACE: run hdf gosite init")
+		add(".devcontainer/.env has no HDF_WORKSPACE: run hdf project init")
 	case !isGitDir(ws):
-		add("the agent's workspace %s is not a git checkout: run hdf gosite init", ws)
+		add("the agent's workspace %s is not a git checkout: run hdf project init", ws)
 	case setup.AgentWorkspace == config.WorkspaceOwnClone && sameDir(ws, dir):
-		add("the profile asks for the agent's own clone (isolation.agent_workspace), but the agent uses this checkout: run hdf gosite init")
+		add("the profile asks for the agent's own clone (isolation.agent_workspace), but the agent uses this checkout: run hdf project init")
 	}
 
 	if setup.HostRole != "" {
@@ -243,7 +243,7 @@ func Check(dir string) error {
 			// The container would read the host's settings and take the role too.
 			add("the profile sets isolation.host_role, which needs isolation.agent_workspace: %s", config.WorkspaceOwnClone)
 		} else if role, _ := hostRole(dir); role != setup.HostRole {
-			add("%s: Claude sessions on this machine must run as %s (isolation.host_role, rule 19): run hdf gosite init", hostSettings, setup.HostRole)
+			add("%s: Claude sessions on this machine must run as %s (isolation.host_role, rule 19): run hdf project init", hostSettings, setup.HostRole)
 		}
 	}
 

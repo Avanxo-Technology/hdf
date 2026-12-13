@@ -38,7 +38,7 @@ type Infra interface {
 	Export(ctx context.Context, container, db string) (string, error)
 }
 
-// Gosite is the gosite pack.
+// Gosite is the gosite stack: Go sites with Cockpit, Mongo and Redis.
 type Gosite struct {
 	R     sys.Runner
 	Infra Infra
@@ -53,7 +53,7 @@ type Gosite struct {
 	Ask func(prompt string, secret bool) (string, error)
 }
 
-// InitOptions are the flags of `hdf gosite init`.
+// InitOptions are the flags of `hdf project init`.
 type InitOptions struct {
 	Dir       string
 	Name      string
@@ -85,7 +85,7 @@ func (g *Gosite) git(ctx context.Context, dir string, args ...string) (string, e
 
 // project derives names and credentials of a project, keeping existing ones.
 // keys are the agent's keys to list in agent.env, empty until a person adds
-// them (hdf gosite keys).
+// them (hdf project keys).
 func (g *Gosite) project(name, keyPrefix string, keys []string) (infra.Project, *config.EnvFile, *config.EnvFile, error) {
 	dir := config.ProjectDir(name)
 	stack, err := config.ReadEnv(filepath.Join(dir, "stack.env"))
@@ -102,7 +102,7 @@ func (g *Gosite) project(name, keyPrefix string, keys []string) (infra.Project, 
 	if len(agent.Header) == 0 {
 		agent.Header = []string{
 			"# Agent credentials of " + name + " (hdf): read only by the agent container.",
-			"# Add or change the agent's keys with: hdf gosite keys",
+			"# Add or change the agent's keys with: hdf project keys",
 		}
 	}
 	p := infra.Project{
@@ -135,15 +135,26 @@ func (g *Gosite) project(name, keyPrefix string, keys []string) (infra.Project, 
 }
 
 // Init sets up the agent environment of a gosite project.
+// Detect recognizes a gosite project by its files.
+func (g *Gosite) Detect(dir string) error {
+	for _, f := range []string{"docker-compose.yml", "go.mod", "cockpit/config.php", "deploy/Dockerfile.cms"} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			return fmt.Errorf("%s is missing", f)
+		}
+	}
+	return nil
+}
+
+// Check reports what keeps the project's agent from starting.
+func (g *Gosite) Check(dir string) error { return Check(dir) }
+
 func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
 	dir, err := filepath.Abs(o.Dir)
 	if err != nil {
 		return err
 	}
-	for _, f := range []string{"docker-compose.yml", "go.mod", "cockpit/config.php", "deploy/Dockerfile.cms"} {
-		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
-			return fmt.Errorf("%s does not look like a gosite project: %s is missing", dir, f)
-		}
+	if err := g.Detect(dir); err != nil {
+		return fmt.Errorf("%s does not look like a gosite project: %w", dir, err)
 	}
 	name, oldName, err := initName(dir, o)
 	if err != nil {
@@ -295,14 +306,14 @@ func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
 
 	g.say("")
 	g.say("  site of the agent: http://localhost:%d   its CMS: http://localhost:%d", app, cms)
-	g.say("  optional test data: hdf gosite seed --from-container gosite-mongo --db %s", p.DB)
+	g.say("  optional test data: hdf project seed --from-container gosite-mongo --db %s", p.DB)
 	g.say("  review and commit the .devcontainer/ files on this branch")
 	if oldName != "" {
 		g.say("")
 		g.say("  renamed from %s: the agent stack, database users, ports and Claude login of %s stay until you run:", oldName, oldName)
-		g.say("    hdf gosite remove --name %s --dir %s", oldName, dir)
+		g.say("    hdf project remove --name %s --dir %s", oldName, dir)
 	}
-	// 7. Init succeeds only when the agent can start (hdf gosite check). At a
+	// 7. Init succeeds only when the agent can start (hdf project check). At a
 	// terminal it first asks for the agent's keys that are still empty.
 	err = Check(dir)
 	var nr *NotReady
@@ -662,7 +673,7 @@ func detectKeyPrefix(dir string) string {
 	return ""
 }
 
-// RemoveOptions are the flags of `hdf gosite remove`.
+// RemoveOptions are the flags of `hdf project remove`.
 type RemoveOptions struct {
 	Dir        string
 	Name       string
@@ -741,7 +752,7 @@ func (g *Gosite) Remove(ctx context.Context, o RemoveOptions) error {
 	return nil
 }
 
-// SeedOptions are the flags of `hdf gosite seed`.
+// SeedOptions are the flags of `hdf project seed`.
 type SeedOptions struct {
 	Name          string
 	Dir           string
@@ -761,7 +772,7 @@ func (g *Gosite) Seed(ctx context.Context, o SeedOptions) error {
 		return err
 	}
 	if _, err := os.Stat(config.ProjectDir(name)); err != nil {
-		return fmt.Errorf("%s is not set up: run hdf gosite init first", name)
+		return fmt.Errorf("%s is not set up: run hdf project init first", name)
 	}
 	p, _, _, err := g.project(name, "", nil)
 	if err != nil {

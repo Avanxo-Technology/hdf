@@ -8,7 +8,7 @@ repository of its own that the CLI installs (`hdf org add`).
 
 | Part | Where | What |
 | --- | --- | --- |
-| `hdf` CLI | `cli/` | shared agent infrastructure, `hdf gosite init`, the agent container, `hdf task` (task state machine in the tracker), `hdf watch`, `hdf org`, `hdf doctor` |
+| `hdf` CLI | `cli/` | shared agent infrastructure, `hdf project init`, the agent container, `hdf task` (task state machine in the tracker), `hdf watch`, `hdf org`, `hdf doctor` |
 | `hdf` plugin | [Guarapo/hdf-claude](https://github.com/Guarapo/hdf-claude), pinned by commit SHA | HDF core: rules, agents, guard hook, checks |
 | `hdf-tools` plugin | `plugins/hdf-tools` | task brief and task guard hooks, agent activity for `hdf watch`, the `hdf-plan` skill, the telemetry format. Depends on `hdf` |
 | Plane adapter | `cli/cmd/hdf-tracker-plane` | tracker adapter for Plane (protocol `hdf-tracker/v1`) |
@@ -59,13 +59,13 @@ organization's plugin in Claude Code. `hdf doctor` says what is missing.
 
 ## Set up the agent of a project
 
-Run `hdf gosite init` in the project (see `cli/README.md`). It follows the
+Run `hdf project init` in the project (see `cli/README.md`). It follows the
 profile: for example, the agent gets a clone of its own, and Claude sessions on
 the developer's machine run as the specialist, read-only for code and
 infrastructure (core rule 19). Init succeeds only when the agent can start: the
 project profile names the agent's branches, and the agent has its keys and its
 Claude access (`isolation.agent_auth`: `session` for a Claude subscription,
-`api_key` for a Console key). `hdf gosite check` says what is missing, and
+`api_key` for a Console key). `hdf project check` says what is missing, and
 `hdf agent up` runs it before it starts.
 
 ## Plan a task
@@ -93,7 +93,7 @@ control, outside the agent's session. A protected mechanism then executes it.
 
 ## Agent devcontainer
 
-`hdf gosite init` writes the agent's `.devcontainer/` (one place:
+`hdf project init` writes the agent's `.devcontainer/` (one place:
 `cli/internal/pack/gosite/devcontainer/`). The image has Go, Claude Code
 (pinned), gh, jq and yq (checksum-verified). At start, `hdf-entrypoint.sh` runs
 as root once: it limits outbound traffic to `base-allowlist.txt`, the tracker's

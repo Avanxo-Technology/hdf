@@ -55,7 +55,7 @@ func TestDoctor(t *testing.T) {
 	if err := g.Doctor(ctx, dir); !errors.As(err, &df) || df.N != 2 {
 		t.Fatalf("doctor: %v\n%s", err, out)
 	}
-	for _, want := range []string{"your own Fake token in this shell (HDF_FAKE_TOKEN)", "run hdf gosite init"} {
+	for _, want := range []string{"your own Fake token in this shell (HDF_FAKE_TOKEN)", "run hdf project init"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("output lacks %q:\n%s", want, out)
 		}

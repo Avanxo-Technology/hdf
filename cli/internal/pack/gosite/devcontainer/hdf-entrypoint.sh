@@ -22,7 +22,7 @@ hosts() {
     [ -f "$f" ] && yq -r '(.isolation.network_allowlist // []) + (.data.authorized_destinations // []) | .[]' "$f" 2>/dev/null
   done
   for h in ${HDF_INTERNAL_HOSTS:-}; do echo "$h"; done
-  # The tracker's hosts, from its adapter (hdf gosite init writes them).
+  # The tracker's hosts, from its adapter (hdf project init writes them).
   for h in ${HDF_TRACKER_HOSTS:-}; do echo "$h"; done
   return 0
 }

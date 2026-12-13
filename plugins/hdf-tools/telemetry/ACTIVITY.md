@@ -10,7 +10,7 @@ rule 26; see "Session events" below).
 ## Where
 
 `<project>/.hdf/activity/<ticket>.jsonl`, one file per task, one JSON object
-per line. `.hdf/` is git-ignored (`hdf gosite init`). The hook runs only in the
+per line. `.hdf/` is git-ignored (`hdf project init`). The hook runs only in the
 agent container (`HDF_AGENT_ROLE` set to an agent function, not `specialist`)
 and only while a task is chosen
 (`hdf task use`). Tool and subagent events run `async`: they never slow down or

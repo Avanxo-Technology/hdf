@@ -104,5 +104,5 @@ Run `hdf doctor --dir <project>` in a project to check it too.
 
 After `git pull` in `hdf`, run `make install` again: it installs your
 organization's pack again too. `hdf org update` brings the pack's new commits.
-Then run `hdf gosite init` in each project: it updates the tracker hosts and the
-adapters the agent container uses (`hdf gosite check` says when it is needed).
+Then run `hdf project init` in each project: it updates the tracker hosts and the
+adapters the agent container uses (`hdf project check` says when it is needed).

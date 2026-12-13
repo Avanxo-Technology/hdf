@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -160,10 +161,13 @@ const (
 )
 
 // Setup holds the profile values that decide whether a project's agent
-// environment is ready (hdf gosite check).
+// environment is ready (hdf project check).
 type Setup struct {
 	// Name is meta.name of the project profile ("" when it is not set).
 	Name string
+	// Stack is project.stack: the kind of project (e.g. gosite); "" when the
+	// profile does not say.
+	Stack string
 	// Forge is repository.forge: where the code is hosted (default github).
 	Forge string
 	// Repo is repository.repo (owner/name).
@@ -181,7 +185,7 @@ type Setup struct {
 	// AgentAuth is isolation.agent_auth (default AuthAPIKey).
 	AgentAuth string
 	// ProjectAgentAuth is true when the project profile sets agent_auth
-	// itself; hdf gosite init records the choice there when it does not.
+	// itself; hdf project init records the choice there when it does not.
 	ProjectAgentAuth bool
 	// Tracker names the tracker adapter (workflow.tracker_adapter), and
 	// TrackerConfig is what it gets: host, project when set, and options.
@@ -196,6 +200,9 @@ type rawSetup struct {
 	Meta struct {
 		Name string `yaml:"name"`
 	} `yaml:"meta"`
+	Project struct {
+		Stack string `yaml:"stack"`
+	} `yaml:"project"`
 	Repository rawRepo `yaml:"repository"`
 	// Github is the block's old name: a profile that still has it fails.
 	Github    any `yaml:"github"`
@@ -264,6 +271,7 @@ func LoadSetup(projectDir string) (Setup, error) {
 	pr, or := proj.Repository, org.Repository
 	s := Setup{
 		Name:             proj.Meta.Name,
+		Stack:            firstStr(proj.Project.Stack, org.Project.Stack),
 		Forge:            firstStr(pr.Forge, or.Forge, "github"),
 		Repo:             firstStr(pr.Repo, or.Repo),
 		HostRole:         firstStr(proj.Isolation.HostRole, org.Isolation.HostRole),
@@ -471,24 +479,54 @@ func RecordAgentAuth(projectDir, value string) error {
 	if value != AuthSession && value != AuthAPIKey {
 		return fmt.Errorf("agent auth %q: use %s or %s", value, AuthSession, AuthAPIKey)
 	}
+	return recordKey(projectDir, "isolation", "agent_auth", value, "how the agent's Claude Code signs in (hdf project init)",
+		func(r rawSetup) bool { return r.Isolation.AgentAuth == value })
+}
+
+// ProjectStack returns project.stack of hdf/profile.yml: "" when the file or
+// the key is missing; an error when the file cannot be read.
+func ProjectStack(projectDir string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(projectDir, "hdf", "profile.yml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("profile: %w", err)
+	}
+	var r rawSetup
+	if err := yaml.Unmarshal(b, &r); err != nil {
+		return "", fmt.Errorf("hdf/profile.yml: %w", err)
+	}
+	return r.Project.Stack, nil
+}
+
+// RecordStack writes project.stack into the project profile.
+func RecordStack(projectDir, stack string) error {
+	return recordKey(projectDir, "project", "stack", stack, "the kind of project hdf sets up (hdf project init)",
+		func(r rawSetup) bool { return r.Project.Stack == stack })
+}
+
+// recordKey adds `key: value` under a top-level block of hdf/profile.yml,
+// keeping the rest of the file as it is. ok checks the result.
+func recordKey(projectDir, block, key, value, note string, ok func(rawSetup) bool) error {
 	path := filepath.Join(projectDir, "hdf", "profile.yml")
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("profile: %w", err)
 	}
-	const note = "  # how the agent's Claude Code signs in (hdf gosite init)"
+	comment := "  # " + note
 	lines := strings.Split(string(b), "\n")
 	at := -1
 	for i, l := range lines {
-		rest, ok := strings.CutPrefix(l, "isolation:")
-		if rest = strings.TrimSpace(rest); ok && (rest == "" || strings.HasPrefix(rest, "#")) {
+		rest, found := strings.CutPrefix(l, block+":")
+		if rest = strings.TrimSpace(rest); found && (rest == "" || strings.HasPrefix(rest, "#")) {
 			at = i
 			break
 		}
 	}
 	var text string
 	if at < 0 {
-		text = strings.TrimRight(string(b), "\n") + "\n\nisolation:\n  agent_auth: " + value + note + "\n"
+		text = strings.TrimRight(string(b), "\n") + "\n\n" + block + ":\n  " + key + ": " + value + comment + "\n"
 	} else {
 		indent := "  "
 		for _, l := range lines[at+1:] {
@@ -500,13 +538,13 @@ func RecordAgentAuth(projectDir, value string) error {
 			}
 		}
 		out := append([]string{}, lines[:at+1]...)
-		out = append(out, indent+"agent_auth: "+value+note)
+		out = append(out, indent+key+": "+value+comment)
 		out = append(out, lines[at+1:]...)
 		text = strings.Join(out, "\n")
 	}
 	var check rawSetup
-	if err := yaml.Unmarshal([]byte(text), &check); err != nil || check.Isolation.AgentAuth != value {
-		return fmt.Errorf("%s: cannot add isolation.agent_auth on its own; add `agent_auth: %s` under isolation", path, value)
+	if err := yaml.Unmarshal([]byte(text), &check); err != nil || !ok(check) {
+		return fmt.Errorf("%s: cannot add %s.%s on its own; add `%s: %s` under %s", path, block, key, key, value, block)
 	}
 	return os.WriteFile(path, []byte(text), 0o644)
 }

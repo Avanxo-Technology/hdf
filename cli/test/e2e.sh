@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end check of `hdf gosite` and the agent container on a throwaway
+# End-to-end check of `hdf project` and the agent container on a throwaway
 # clone of a gosite project. It uses a temporary HOME and HDF_CONFIG_DIR, and
 # removes the containers, volumes and network it created.
 #
@@ -63,10 +63,10 @@ printf 'COCKPIT_SEC_KEY=dev-only-secret\n' > "$P/.env"
 echo "== init"
 # --name: the project's profile names the real project, whose agent stack may
 # run on this machine.
-check_not "init refuses while .env is in the folder" "$HDF" gosite init --dir "$P" --name "$NAME"
+check_not "init refuses while .env is in the folder" "$HDF" project init --dir "$P" --name "$NAME"
 # --force: the project may carry an older .devcontainer/ that init keeps otherwise.
 # The first init ends "not ready": the agent has no keys yet.
-check_not "init is not ready without the agent's keys" "$HDF" gosite init --dir "$P" --name "$NAME" --move-env --force --agent-auth session
+check_not "init is not ready without the agent's keys" "$HDF" project init --dir "$P" --name "$NAME" --move-env --force --agent-auth session
 check "init records the agent's Claude access in the project profile" grep -q '^  agent_auth: session' "$P/hdf/profile.yml"
 AENV=$HDF_CONFIG_DIR/projects/$NAME/agent.env
 # Every empty key: GitHub, the tracker's token (its adapter names it) and Claude.
@@ -75,11 +75,11 @@ sed -i '' 's/^\([A-Z_]*_TOKEN\)=$/\1=e2e-not-a-key/' "$AENV"
 grep -q '^  branches:' "$P/hdf/profile.yml" || sed -i '' '/^github:$/a\
   branches: { work: "feature/*", qa: development }
 ' "$P/hdf/profile.yml"
-check "check passes with keys and branches" "$HDF" gosite check --dir "$P"
+check "check passes with keys and branches" "$HDF" project check --dir "$P"
 echo "ANTHROPIC_API_KEY=e2e-not-a-key" >> "$AENV"
-check_not "with session, an Anthropic key fails the check" "$HDF" gosite check --dir "$P"
+check_not "with session, an Anthropic key fails the check" "$HDF" project check --dir "$P"
 sed -i '' '/^ANTHROPIC_API_KEY=/d' "$AENV"
-check "check passes again without the key" "$HDF" gosite check --dir "$P"
+check "check passes again without the key" "$HDF" project check --dir "$P"
 WS=$HDF_CONFIG_DIR/projects/$NAME/workspace
 check "the agent works in its own clone" sh -c "grep -qx 'HDF_WORKSPACE=$WS' '$P/.devcontainer/.env' && test -d '$WS/.git'"
 check "host sessions run as the specialist" grep -q '"HDF_AGENT_ROLE": "specialist"' "$P/.claude/settings.local.json"
@@ -88,8 +88,8 @@ check "the developer's compose still reads .env through the link" \
   sh -c "docker compose -f '$P/docker-compose.yml' config 2>/dev/null | grep -q dev-only-secret"
 check "work branch" sh -c "[ \"\$(git -C '$P' branch --show-current)\" = feature/hdf-agent ]"
 check "credentials outside the repo with mode 0600" sh -c "[ \"\$(stat -f %Lp '$HDF_CONFIG_DIR/projects/$NAME/agent.env')\" = 600 ]"
-check "second init ends ready" "$HDF" gosite init --dir "$P" --name "$NAME"
-check_not "second init changes nothing" sh -c "'$HDF' gosite init --dir '$P' --name '$NAME' | grep -qE '(created|replaced) '"
+check "second init ends ready" "$HDF" project init --dir "$P" --name "$NAME"
+check_not "second init changes nothing" sh -c "'$HDF' project init --dir '$P' --name '$NAME' | grep -qE '(created|replaced) '"
 APP_PORT=$(sed -n 's/^HDF_APP_PORT=//p' "$P/.devcontainer/.env")
 CMS_PORT=$(sed -n 's/^HDF_CMS_PORT=//p' "$P/.devcontainer/.env")
 
@@ -98,7 +98,7 @@ if [ -n "$SEED_CONTAINER" ]; then
   seed_was_running=$(docker container inspect -f '{{.State.Running}}' "$SEED_CONTAINER")
   [ "$seed_was_running" = "false" ] && docker start "$SEED_CONTAINER" >/dev/null
   for _ in $(seq 1 30); do docker exec "$SEED_CONTAINER" mongosh --quiet --eval 1 >/dev/null 2>&1 && break; sleep 1; done
-  check "seed" "$HDF" gosite seed --dir "$P" --from-container "$SEED_CONTAINER" --db "$SEED_DB"
+  check "seed" "$HDF" project seed --dir "$P" --from-container "$SEED_CONTAINER" --db "$SEED_DB"
 fi
 
 echo "== agent up (builds the image the first time)"
@@ -173,7 +173,7 @@ check "screenshots ignored by git" git -C "$P" check-ignore -q .hdf/screenshots/
 
 echo "== down and remove"
 check "agent down" "$HDF" agent down --dir "$P"
-check "remove" "$HDF" gosite remove --dir "$P" --drop-data --restore-env --drop-work
+check "remove" "$HDF" project remove --dir "$P" --drop-data --restore-env --drop-work
 check ".env back in the project" sh -c "test -f '$P/.env' && ! test -L '$P/.env' && grep -q dev-only-secret '$P/.env'"
 
 echo

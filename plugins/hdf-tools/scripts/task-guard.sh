@@ -11,7 +11,7 @@ case "${HDF_AGENT_ROLE:-}" in "" | specialist) exit 0 ;; esac
 dir="${CLAUDE_PROJECT_DIR:-.}"
 [ -f "$dir/hdf/profile.yml" ] || exit 0
 if ! command -v hdf >/dev/null 2>&1; then
-  echo "HDF: the hdf CLI is missing in this container; it should be mounted at /usr/local/bin/hdf (hdf gosite init)." >&2
+  echo "HDF: the hdf CLI is missing in this container; it should be mounted at /usr/local/bin/hdf (hdf project init)." >&2
   exit 2
 fi
 # Choosing the task itself must stay possible: a single `hdf task ...` command.

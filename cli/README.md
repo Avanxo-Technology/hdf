@@ -67,7 +67,7 @@ plugins and tracker adapters that `make install` puts in `~/.config/hdf`, an
 organization pack (`hdf org add`), and
 that Claude Code has those plugins installed and enabled. In a project with
 HDF profiles it also checks the tracker adapter, the person's own tracker
-token in the shell, and `hdf gosite check`. Each failing check prints a `FIX`
+token in the shell, and `hdf project check`. Each failing check prints a `FIX`
 line; the command exits 1 when any check fails. It changes nothing.
 
 ## Shared agent infrastructure
@@ -86,15 +86,31 @@ Each project gets its own Mongo user (readWrite on its own database only) and
 its own Redis ACL user (its own key prefix only; `KEYS`, `FLUSHALL` and other
 dangerous commands denied). The Redis `default` user is off.
 
-## gosite projects
+## Projects
+
+`hdf project` sets up the agent environment of a project. What it sets up
+depends on the project's **stack**, named in `project.stack` of
+`hdf/profile.yml`. When the profile does not name one, `init` looks at the
+folder's files and records the stack it recognizes; the other commands use
+the recognized stack without writing it. A stack the profile names and hdf
+does not know stops the command.
+
+| Stack | Recognized by | Sets up |
+| --- | --- | --- |
+| `gosite` | `docker-compose.yml`, `go.mod`, `cockpit/config.php`, `deploy/Dockerfile.cms` | the agent container, its database and Redis user in the shared infrastructure, its keys and test data |
+
+A new stack implements `pack.Stack` (`Detect`, `Init`, `Check`, `Keys`,
+`Seed`, `Remove`) and is added to `stacks()` in `main.go`.
+
+### gosite
 
 ```
-hdf gosite init   [--dir .] [--move-env] [--force] [--no-branch] [--app-port N --cms-port N]
+hdf project init   [--dir .] [--move-env] [--force] [--no-branch] [--app-port N --cms-port N]
                   [--agent-auth session|api_key] [--name NAME [--rename]]
-hdf gosite check  [--dir .]
-hdf gosite keys   [--dir .] [--all]
-hdf gosite seed   [--dir .] --from-container gosite-mongo [--db NAME] | --file PATH
-hdf gosite remove [--dir .] [--drop-data] [--restore-env] [--drop-work]
+hdf project check  [--dir .]
+hdf project keys   [--dir .] [--all]
+hdf project seed   [--dir .] --from-container gosite-mongo [--db NAME] | --file PATH
+hdf project remove [--dir .] [--drop-data] [--restore-env] [--drop-work]
 ```
 
 The project name comes from `--name`, else from the name the checkout is
@@ -103,7 +119,7 @@ folder. `init` prefers `meta.name` over the checkout's name: when they differ
 it stops, because a new name makes a new agent stack (database users, ports,
 and the Claude login in the container's volume). `--rename` moves to the new
 name and copies the agent's keys; the old stack stays until
-`hdf gosite remove --name OLD`.
+`hdf project remove --name OLD`.
 
 `init`:
 
@@ -136,8 +152,8 @@ name and copies the agent's keys; the old stack stays until
 9. Writes `.devcontainer/.env` (ports and paths of this machine) and makes git
    ignore it, `.hdf/` (activity and screenshots, shared with the container) and
    `.claude/settings.local.json`.
-10. Runs `hdf gosite check`. At a terminal it first asks for the agent's keys
-    that are still empty (`hdf gosite keys`). Init succeeds only when the
+10. Runs `hdf project check`. At a terminal it first asks for the agent's keys
+    that are still empty (`hdf project keys`). Init succeeds only when the
     agent can start.
 
 Running `init` again keeps credentials, ports, files and the agent's clone.
@@ -166,7 +182,7 @@ before it starts the container:
   `init --force`), and the workspace is the one the profile asks for;
 - the host's sessions have the role the profile asks for.
 
-`hdf gosite keys` asks at the terminal for the keys that are still empty
+`hdf project keys` asks at the terminal for the keys that are still empty
 (`--all` for every key; Enter keeps a value), says where each one comes from,
 and never prints them:
 
@@ -180,7 +196,7 @@ and never prints them:
 
 With `session`, when `agent.env` still has an `ANTHROPIC_API_KEY`, it offers
 to remove it. Without a terminal, edit
-`~/.config/hdf/projects/<project>/agent.env` and run `hdf gosite check`.
+`~/.config/hdf/projects/<project>/agent.env` and run `hdf project check`.
 
 `remove` deletes the agent's clone too. It stops when the clone has
 uncommitted changes or commits on no remote branch, unless `--drop-work`.

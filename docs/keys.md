@@ -2,8 +2,8 @@
 
 The agent has its own keys, one set per project. They live in
 `~/.config/hdf/projects/<project>/agent.env` (mode 0600), never in git.
-`hdf gosite keys` asks for each one with hidden input and never prints them.
-`hdf gosite keys --all` lets you replace keys that are set.
+`hdf project keys` asks for each one with hidden input and never prints them.
+`hdf project keys --all` lets you replace keys that are set.
 
 ## GitHub: `GH_TOKEN`
 
@@ -21,8 +21,8 @@ A fine-grained token that you create:
 
 The token of the project's agent bot in the tracker. Its adapter names the
 variable (for example `HDF_PLANE_TOKEN`) and says where the token comes from:
-`hdf gosite keys` shows both. Often only a tracker administrator creates the
-bot and its token. Ask one, then paste it with `hdf gosite keys`.
+`hdf project keys` shows both. Often only a tracker administrator creates the
+bot and its token. Ask one, then paste it with `hdf project keys`.
 
 ## Claude
 
@@ -34,7 +34,7 @@ The project profile says which one (`isolation.agent_auth`):
   - press Enter and sign in inside the container: `hdf agent login`.
 
   Do not set `ANTHROPIC_API_KEY` with `session`: Claude Code would use the key
-  and bill the Console. `hdf gosite check` fails when it is set.
+  and bill the Console. `hdf project check` fails when it is set.
 - `api_key`: the Console key of the client's workspace (`ANTHROPIC_API_KEY`).
 
 ## Your own token (specialist)

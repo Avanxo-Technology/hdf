@@ -8,6 +8,7 @@ Code. The reference for each command is in `../cli/README.md`.
 | Understand the parts and how they work together | [How it works](how-it-works.md) |
 | Prepare a computer that has never run HDF | [New machine](new-machine.md) |
 | Start HDF in a project that does not have it | [New project](new-project.md) |
+| Say what the agent needs: tools, services, test data | [Agent files](agent-files.md) |
 | Work on a project that already has HDF, on another computer | [Existing project on a new machine](existing-project.md) |
 | Get the agent's keys (GitHub, tracker, Claude) | [Keys](keys.md) |
 | Rename a project, remove it, or remove HDF from a machine | [Rename and remove](rename-and-remove.md) |

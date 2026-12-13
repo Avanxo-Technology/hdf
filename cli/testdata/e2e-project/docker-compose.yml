@@ -1,0 +1,5 @@
+# The developer's own stack (not the agent's): it reads .env.
+services:
+  app:
+    image: redis:7-alpine
+    env_file: .env

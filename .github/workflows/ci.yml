@@ -13,7 +13,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Lint scripts
-        run: shellcheck install.sh plugins/hdf-tools/scripts/*.sh cli/internal/pack/gosite/devcontainer/hdf-entrypoint.sh cli/test/e2e.sh cli/scripts/*.sh cli/internal/pack/gosite/devcontainer/hdf-claude
+        run: shellcheck install.sh plugins/hdf-tools/scripts/*.sh cli/internal/pack/agent/base/hdf-entrypoint.sh cli/test/e2e.sh cli/scripts/*.sh cli/internal/pack/agent/base/hdf-claude
       - name: Validate JSON
         run: |
           for f in .claude-plugin/marketplace.json plugins/hdf-tools/.claude-plugin/plugin.json \
@@ -33,20 +33,16 @@ jobs:
           go-version-file: cli/go.mod
       - name: Format, vet and unit tests
         run: make test
-      - name: Shared infrastructure against Docker
-        run: make test-docker
       - name: Build all binaries
         run: make build
       - name: Stage the HDF plugins (pinned core and hdf-tools)
         run: scripts/stage-plugins.sh "$RUNNER_TEMP/plugins"
       - name: Build the tracker adapters
         run: scripts/build-adapters.sh "$RUNNER_TEMP/adapters"
-      - name: Build the agent image of every forge (the gosite stack's template)
+      - name: Build the agent's base image of every forge
         run: |
           HDF_RENDER_DIR="$RUNNER_TEMP/render" go test ./internal/pack -run TestForgesRender -count=1
-          go=$(sed -n 's/^go \([0-9.]*\).*/\1/p' go.mod | cut -d. -f1,2)
-          for d in "$RUNNER_TEMP"/render/*/.devcontainer; do
-            sed -i "s/^ARG GO_VERSION=.*/ARG GO_VERSION=$go/" "$d/Dockerfile"
+          for d in "$RUNNER_TEMP"/render/*/base; do
             docker build "$d"
           done
       - name: Release files and install.sh (as a tag would publish them)
@@ -54,3 +50,20 @@ jobs:
           scripts/release.sh v0.0.0-ci "$RUNNER_TEMP/release"
           HDF_CONFIG_DIR="$RUNNER_TEMP/hdf-release" HDF_RELEASE_URL="file://$RUNNER_TEMP/release" sh ../install.sh
           test "$("$RUNNER_TEMP/hdf-release/bin/hdf" version)" = v0.0.0-ci
+
+  # The whole flow against Docker: hdf project, the agent container and its
+  # firewall, on testdata/e2e-project.
+  e2e:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: cli/go.mod
+      - name: End to end
+        run: make e2e

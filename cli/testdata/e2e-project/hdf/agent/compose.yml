@@ -1,0 +1,15 @@
+# The e2e project's services, and what its agent needs from them.
+services:
+  cache:
+    image: redis:7-alpine
+volumes:
+  npm: {}
+x-hdf-agent:
+  port: 8080
+  environment:
+    REDIS_HOST: cache
+    APP_URL: "http://localhost:${HDF_APP_PORT}"
+  volumes: ["npm:/home/agente/.npm"]
+  depends_on: [cache]
+  # Runs before the agent starts, outside its firewall: it can reach any host.
+  prepare: [sh, -c, "getent hosts example.com >/dev/null && echo prepared > /home/agente/.npm/prepared"]

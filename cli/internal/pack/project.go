@@ -1,12 +1,15 @@
-// Package pack holds the stack profiles of `hdf <pack> ...`. The gosite pack
-// sets up the agent environment of a gosite project (Go + Cockpit + Mongo +
-// Redis) on the shared agent infrastructure.
+// Package pack sets up the agent environment of a project (hdf project): the
+// agent container that hdf generates in .devcontainer/, joined to the
+// services and tools the project declares in hdf/agent/.
 package pack
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,38 +18,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"text/template"
 
 	"github.com/Avanxo-Technology/hdf/cli/internal/config"
 	"github.com/Avanxo-Technology/hdf/cli/internal/engine"
-	"github.com/Avanxo-Technology/hdf/cli/internal/infra"
 	"github.com/Avanxo-Technology/hdf/cli/internal/sys"
 	"github.com/Avanxo-Technology/hdf/cli/tracker"
 )
 
-//go:embed all:gosite
-var gositeFS embed.FS
+//go:embed all:agent
+var agentFS embed.FS
 
-// Infra is what the pack needs from the shared infrastructure.
-type Infra interface {
-	Up(ctx context.Context) error
-	Provision(ctx context.Context, p infra.Project) error
-	Deprovision(ctx context.Context, p infra.Project, dropData bool) error
-	Seed(ctx context.Context, p infra.Project, data string) (int, error)
-	Export(ctx context.Context, container, db string) (string, error)
-}
-
-// Gosite is the gosite stack: Go sites with Cockpit, Mongo and Redis.
-type Gosite struct {
-	R     sys.Runner
-	Infra Infra
-	Names infra.Names
-	Out   io.Writer
-	// Home holds ~/.config/gosite (the developer's moved .env files).
-	Home string
+// Project sets up, checks and removes the agent environment of projects.
+type Project struct {
+	R   sys.Runner
+	Out io.Writer
 	// Arch of the container engine's machine (arm64 or amd64); empty asks
 	// the engine.
 	Arch string
@@ -59,14 +48,11 @@ type Gosite struct {
 
 // InitOptions are the flags of `hdf project init`.
 type InitOptions struct {
-	Dir       string
-	Name      string
-	KeyPrefix string
-	MoveEnv   bool
-	Force     bool
-	NoBranch  bool
-	AppPort   int
-	CMSPort   int
+	Dir      string
+	Name     string
+	MoveEnv  bool
+	NoBranch bool
+	AppPort  int
 	// AgentAuth is the isolation.agent_auth to record in the project profile
 	// when it has none; empty asks at the terminal, or takes the organization's.
 	AgentAuth string
@@ -77,106 +63,45 @@ type InitOptions struct {
 
 // tmplData feeds the templates.
 type tmplData struct {
-	Name, GoVersion, Network, MongoHost, RedisHost string
+	Name string
+	Spec AgentSpec
+	// RunServices are the services the dev container starts.
+	RunServices []string
 	// Forge names the forge; ForgeImage is its Dockerfile steps.
 	Forge, ForgeImage string
 }
 
-func (g *Gosite) say(format string, a ...any) { fmt.Fprintf(g.Out, format+"\n", a...) }
+func (g *Project) say(format string, a ...any) { fmt.Fprintf(g.Out, format+"\n", a...) }
 
-func (g *Gosite) git(ctx context.Context, dir string, args ...string) (string, error) {
+func (g *Project) git(ctx context.Context, dir string, args ...string) (string, error) {
 	out, err := g.R.Run(ctx, nil, "git", append([]string{"-C", dir}, args...)...)
 	return strings.TrimSpace(out), err
 }
 
-// project derives names and credentials of a project, keeping existing ones.
-// keys are the agent's keys to list in agent.env, empty until a person adds
-// them (hdf project keys).
-func (g *Gosite) project(name, keyPrefix string, keys []string) (infra.Project, *config.EnvFile, *config.EnvFile, error) {
-	dir := config.ProjectDir(name)
-	stack, err := config.ReadEnv(filepath.Join(dir, "stack.env"))
-	if err != nil {
-		return infra.Project{}, nil, nil, err
-	}
-	agent, err := config.ReadEnv(filepath.Join(dir, "agent.env"))
-	if err != nil {
-		return infra.Project{}, nil, nil, err
-	}
-	if len(stack.Header) == 0 {
-		stack.Header = []string{"# Agent stack of " + name + " (hdf): read by the agent and its CMS. Local test values."}
-	}
-	if len(agent.Header) == 0 {
-		agent.Header = []string{
-			"# Agent credentials of " + name + " (hdf): read only by the agent container.",
-			"# Add or change the agent's keys with: hdf project keys",
-		}
-	}
-	p := infra.Project{
-		Name:          name,
-		DB:            stack.Default("MONGO_DB", name),
-		KeyPrefix:     keyPrefix,
-		MongoUser:     stack.Default("MONGO_USER", name+"-agent"),
-		MongoPassword: stack.Default("MONGO_PASSWORD", config.Secret(24)),
-		RedisUser:     agent.Default("HDF_REDIS_USER", name+"-agent"),
-		RedisPassword: agent.Default("HDF_REDIS_PASSWORD", config.Secret(24)),
-	}
-	if p.KeyPrefix == "" {
-		p.KeyPrefix = agent.Default("HDF_REDIS_KEY_PREFIX", name+":")
-	} else {
-		agent.Set("HDF_REDIS_KEY_PREFIX", p.KeyPrefix)
-	}
-	stack.Set("MONGO_HOST", g.Names.Mongo)
-	stack.Set("MONGO_PORT", "27017")
-	stack.Default("COCKPIT_SEC_KEY", config.Secret(24))
-	stack.Default("COCKPIT_API_TOKEN", config.Secret(24))
-	// development turns the page cache off: the agent compares versions on
-	// several local ports, and a shared cache key would serve the same page
-	// to all of them (and a stale page after each change).
-	agent.Set("APP_ENV", "development")
-	agent.Set("REDIS_URL", fmt.Sprintf("redis://%s:%s@%s:6379/0", p.RedisUser, p.RedisPassword, g.Names.Redis))
-	for _, k := range keys {
-		agent.Keep(k)
-	}
-	return p, stack, agent, nil
-}
+// envDir keeps developers' .env files moved out of their checkouts.
+func envDir() string { return filepath.Join(config.Dir(), "env") }
 
-// Init sets up the agent environment of a gosite project.
-// Detect recognizes a gosite project by its files.
-func (g *Gosite) Detect(dir string) error {
-	for _, f := range []string{"docker-compose.yml", "go.mod", "cockpit/config.php", "deploy/Dockerfile.cms"} {
-		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
-			return fmt.Errorf("%s is missing", f)
-		}
-	}
-	return nil
-}
-
-// Check reports what keeps the project's agent from starting.
-func (g *Gosite) Check(dir string) error { return Check(dir) }
-
-func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
+// Init sets up the agent environment of the project in o.Dir.
+func (g *Project) Init(ctx context.Context, o InitOptions) error {
 	dir, err := filepath.Abs(o.Dir)
-	if err != nil {
-		return err
-	}
-	if err := g.Detect(dir); err != nil {
-		return fmt.Errorf("%s does not look like a gosite project: %w", dir, err)
-	}
-	name, oldName, err := initName(dir, o)
 	if err != nil {
 		return err
 	}
 	if _, err := g.git(ctx, dir, "rev-parse", "--git-dir"); err != nil {
 		return fmt.Errorf("%s is not a git repository", dir)
 	}
-	keyPrefix := o.KeyPrefix
-	if keyPrefix == "" {
-		keyPrefix = detectKeyPrefix(dir)
+	spec, err := ReadAgentSpec(dir)
+	if err != nil {
+		return err
+	}
+	name, oldName, err := initName(dir, o)
+	if err != nil {
+		return err
 	}
 
 	// Prerequisites, checked before anything changes: the Linux binary of
-	// hdf and the HDF plugins for the agent's Claude (make install), both
-	// mounted read-only in the container.
+	// hdf and the HDF plugins for the agent's Claude, both mounted read-only
+	// in the container.
 	bin, arch, err := g.linuxBinary(ctx)
 	if err != nil {
 		return err
@@ -184,7 +109,7 @@ func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
 	plugins := filepath.Join(config.Dir(), "plugins")
 	for _, p := range []string{"hdf", "hdf-tools"} {
 		if _, err := os.Stat(filepath.Join(plugins, p, ".claude-plugin", "plugin.json")); err != nil {
-			return fmt.Errorf("HDF plugin %s missing in %s: run make install in hdf/cli", p, plugins)
+			return fmt.Errorf("HDF plugin %s missing in %s: install hdf again (install.sh or make install)", p, plugins)
 		}
 	}
 
@@ -238,13 +163,20 @@ func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
 			return err
 		}
 	}
-	// 3. Shared infrastructure and this project's users.
-	if err := g.Infra.Up(ctx); err != nil {
-		return err
-	}
-	p, stack, agent, err := g.project(name, keyPrefix, agentKeys(setup.AgentAuth, forge.TokenEnv, desc.TokenEnv))
+	// 3. The agent's keys, outside the repository.
+	pdir := config.ProjectDir(name)
+	agent, err := config.ReadEnv(filepath.Join(pdir, "agent.env"))
 	if err != nil {
 		return err
+	}
+	if len(agent.Header) == 0 {
+		agent.Header = []string{
+			"# Agent credentials of " + name + " (hdf): read only by the agent container.",
+			"# Add or change the agent's keys with: hdf project keys",
+		}
+	}
+	for _, k := range agentKeys(setup.AgentAuth, forge.TokenEnv, desc.TokenEnv) {
+		agent.Keep(k)
 	}
 	// Commits made by the agent carry its own name, apart from the people's
 	// (repository.agent_author).
@@ -261,24 +193,18 @@ func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
 			return err
 		}
 	}
-	if err := g.Infra.Provision(ctx, p); err != nil {
-		return err
-	}
-	// 4. Ports on this machine.
-	app, cms, err := g.ports(name, dir, o.AppPort, o.CMSPort)
-	if err != nil {
-		return err
-	}
-	agent.Set("SITE_URL", fmt.Sprintf("http://localhost:%d", app))
-	pdir := config.ProjectDir(name)
-	if err := stack.Write(filepath.Join(pdir, "stack.env")); err != nil {
-		return err
-	}
 	if err := agent.Write(filepath.Join(pdir, "agent.env")); err != nil {
 		return err
 	}
-	g.say("credentials: %s (stack.env, agent.env; mode 0600)", pdir)
-	g.say("mongo: database %s, user %s (only this database); redis: user %s (only keys %s*)", p.DB, p.MongoUser, p.RedisUser, p.KeyPrefix)
+	g.say("keys of the agent: %s (mode 0600)", filepath.Join(pdir, "agent.env"))
+
+	// 4. The app's port on this machine.
+	app := 0
+	if spec.Port > 0 {
+		if app, err = g.port(name, o.AppPort); err != nil {
+			return err
+		}
+	}
 
 	// 5. The agent's workspace and the role of the host's Claude sessions, as
 	// the profile asks (isolation.agent_workspace, isolation.host_role).
@@ -294,16 +220,19 @@ func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
 	}
 
 	// 6. Files in the repository.
-	data := tmplData{Name: name, GoVersion: detectGoVersion(dir), Network: g.Names.Network, MongoHost: g.Names.Mongo, RedisHost: g.Names.Redis,
-		Forge: forgeName, ForgeImage: forge.Image}
-	if err := g.render(dir, data, o.Force); err != nil {
+	files, base, err := renderAgent(name, forgeName, spec)
+	if err != nil {
+		return err
+	}
+	if err := g.write(dir, files); err != nil {
 		return err
 	}
 	local := &config.EnvFile{Values: map[string]string{}, Header: []string{"# Written by hdf for this machine. Not committed."}}
 	local.Set("HDF_PROJECT", name)
-	local.Set("HDF_APP_PORT", strconv.Itoa(app))
-	local.Set("HDF_CMS_PORT", strconv.Itoa(cms))
-	local.Set("HDF_STACK_ENV", filepath.Join(pdir, "stack.env"))
+	if app > 0 {
+		local.Set("HDF_APP_PORT", strconv.Itoa(app))
+	}
+	local.Set("HDF_AGENT_BASE", base)
 	local.Set("HDF_AGENT_ENV", filepath.Join(pdir, "agent.env"))
 	local.Set("HDF_BIN", bin)
 	local.Set("HDF_PLUGINS", plugins)
@@ -317,18 +246,22 @@ func (g *Gosite) Init(ctx context.Context, o InitOptions) error {
 	if err := ensureIgnored(dir, ".devcontainer/.env", ".hdf/", hostSettings); err != nil {
 		return err
 	}
-	// Docker would create the shared .hdf folder as root on Linux.
+	// The container engine would create the shared .hdf folder as root on Linux.
 	if err := os.MkdirAll(filepath.Join(dir, ".hdf"), 0o755); err != nil {
 		return err
 	}
 
 	g.say("")
-	g.say("  site of the agent: http://localhost:%d   its CMS: http://localhost:%d", app, cms)
-	g.say("  optional test data: hdf project seed --from-container gosite-mongo --db %s", p.DB)
+	if app > 0 {
+		g.say("  the agent's app: http://localhost:%d", app)
+	}
+	if _, err := os.Stat(filepath.Join(dir, agentSeed)); err == nil {
+		g.say("  optional test data: hdf project seed")
+	}
 	g.say("  review and commit the .devcontainer/ files on this branch")
 	if oldName != "" {
 		g.say("")
-		g.say("  renamed from %s: the agent stack, database users, ports and Claude login of %s stay until you run:", oldName, oldName)
+		g.say("  renamed from %s: the agent stack, port and Claude login of %s stay until you run:", oldName, oldName)
 		g.say("    hdf project remove --name %s --dir %s", oldName, dir)
 	}
 	// 7. Init succeeds only when the agent can start (hdf project check). At a
@@ -375,7 +308,7 @@ func initName(dir string, o InitOptions) (name, oldName string, err error) {
 	}
 	if !o.Rename {
 		return "", "", fmt.Errorf("this checkout is set up as %s, and the name is now %s (--name or meta.name in hdf/profile.yml). "+
-			"A new name makes a new agent stack: new database users, new ports and a new Claude login (the login in the old volume stays behind). "+
+			"A new name makes a new agent stack: new volumes, a new port and a new Claude login (the login in the old volume stays behind). "+
 			"Run again with --rename to move to %s (the agent's keys are copied), or with --name %s to keep the old name", cur, name, name, cur)
 	}
 	return name, cur, nil
@@ -401,7 +334,7 @@ func copyAgentKeys(oldName string, agent *config.EnvFile, keys ...string) error 
 // recordAgentAuth writes isolation.agent_auth into the project profile when
 // the project has none: the flag, else the person's answer, else the
 // organization's value. A flag that differs from the project's value stops.
-func (g *Gosite) recordAgentAuth(dir string, setup *config.Setup, flag string) error {
+func (g *Project) recordAgentAuth(dir string, setup *config.Setup, flag string) error {
 	if setup.ProjectAgentAuth {
 		return nil
 	}
@@ -436,7 +369,7 @@ func (g *Gosite) recordAgentAuth(dir string, setup *config.Setup, flag string) e
 	return nil
 }
 
-func (g *Gosite) handleEnv(dir, name string, move bool) error {
+func (g *Project) handleEnv(dir, name string, move bool) error {
 	envPath := filepath.Join(dir, ".env")
 	fi, err := os.Lstat(envPath)
 	if errors.Is(err, os.ErrNotExist) {
@@ -454,9 +387,9 @@ func (g *Gosite) handleEnv(dir, name string, move bool) error {
 		return nil
 	}
 	if !move {
-		return errors.New(".env is in the project folder, so the agent would read it. Run again with --move-env: it moves .env to ~/.config/gosite/ and leaves a link that only this machine can follow")
+		return fmt.Errorf(".env is in the project folder, so the agent would read it. Run again with --move-env: it moves .env to %s and leaves a link that only this machine can follow", envDir())
 	}
-	dst := filepath.Join(g.Home, ".config", "gosite", name+".env")
+	dst := filepath.Join(envDir(), name+".env")
 	if _, err := os.Stat(dst); err == nil {
 		return fmt.Errorf("%s exists already: move it away or link .env to it yourself", dst)
 	}
@@ -477,7 +410,7 @@ func (g *Gosite) handleEnv(dir, name string, move bool) error {
 	return nil
 }
 
-func (g *Gosite) branch(ctx context.Context, dir string) error {
+func (g *Project) branch(ctx context.Context, dir string) error {
 	cur, err := g.git(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
 		return err
@@ -500,7 +433,7 @@ func (g *Gosite) branch(ctx context.Context, dir string) error {
 
 // linuxBinary returns the hdf binary for the container engine's Linux and its
 // architecture (arm64 or amd64).
-func (g *Gosite) linuxBinary(ctx context.Context) (string, string, error) {
+func (g *Project) linuxBinary(ctx context.Context) (string, string, error) {
 	arch := g.Arch
 	if arch == "" {
 		e := g.Engine.Or()
@@ -519,17 +452,18 @@ func (g *Gosite) linuxBinary(ctx context.Context) (string, string, error) {
 	}
 	bin := filepath.Join(config.Dir(), "bin", "hdf-linux-"+arch)
 	if _, err := os.Stat(bin); err != nil {
-		return "", "", fmt.Errorf("%s is missing: run `make install` in the cli folder of the hdf repository", bin)
+		return "", "", fmt.Errorf("%s is missing: install hdf again (install.sh or make install)", bin)
 	}
 	return bin, arch, nil
 }
 
-// ports picks a free pair for this project and remembers it in ports.env.
-func (g *Gosite) ports(name, dir string, wantApp, wantCMS int) (int, int, error) {
+// port picks a free port for the project's app and remembers it in
+// ports.env.
+func (g *Project) port(name string, want int) (int, error) {
 	file := filepath.Join(config.ProjectDir(name), "ports.env")
 	saved, err := config.ReadEnv(file)
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	taken := map[int]bool{}
 	others, _ := filepath.Glob(filepath.Join(config.Dir(), "projects", "*", "ports.env"))
@@ -537,41 +471,33 @@ func (g *Gosite) ports(name, dir string, wantApp, wantCMS int) (int, int, error)
 		if filepath.Dir(f) == config.ProjectDir(name) {
 			continue
 		}
-		e, err := config.ReadEnv(f)
-		if err != nil {
-			continue
-		}
-		for _, k := range []string{"HDF_APP_PORT", "HDF_CMS_PORT"} {
-			if n, err := strconv.Atoi(e.Values[k]); err == nil {
+		if e, err := config.ReadEnv(f); err == nil {
+			if n, err := strconv.Atoi(e.Values["HDF_APP_PORT"]); err == nil {
 				taken[n] = true
 			}
 		}
 	}
-	app, cms := wantApp, wantCMS
-	if app == 0 && cms == 0 {
-		a, _ := strconv.Atoi(saved.Values["HDF_APP_PORT"])
-		c, _ := strconv.Atoi(saved.Values["HDF_CMS_PORT"])
-		if a > 0 && c > 0 && !taken[a] && !taken[c] {
-			app, cms = a, c // keep: the stack may be running on them
+	app := want
+	if app == 0 {
+		if a, _ := strconv.Atoi(saved.Values["HDF_APP_PORT"]); a > 0 && !taken[a] {
+			app = a // keep: the stack may be running on it
 		}
 	}
-	if app == 0 || cms == 0 {
-		found := false
-		for p := 8014; p < 8114; p += 2 {
-			if !taken[p] && !taken[p+1] && free(p) && free(p+1) {
-				app, cms, found = p, p+1, true
+	if app == 0 {
+		for p := 8014; p < 8114; p++ {
+			if !taken[p] && free(p) {
+				app = p
 				break
 			}
 		}
-		if !found {
-			return 0, 0, errors.New("no free pair of ports between 8014 and 8113: pass --app-port and --cms-port")
+		if app == 0 {
+			return 0, errors.New("no free port between 8014 and 8113: pass --app-port")
 		}
-	} else if taken[app] || taken[cms] {
-		return 0, 0, fmt.Errorf("port %d or %d is used by another hdf project", app, cms)
+	} else if taken[app] {
+		return 0, fmt.Errorf("port %d is used by another hdf project", app)
 	}
 	saved.Set("HDF_APP_PORT", strconv.Itoa(app))
-	saved.Set("HDF_CMS_PORT", strconv.Itoa(cms))
-	return app, cms, saved.Write(file)
+	return app, saved.Write(file)
 }
 
 func free(port int) bool {
@@ -583,17 +509,28 @@ func free(port int) bool {
 	return true
 }
 
-func (g *Gosite) render(dir string, data tmplData, force bool) error {
-	root := "gosite/devcontainer"
-	return fs.WalkDir(gositeFS, root, func(path string, d fs.DirEntry, err error) error {
+// renderAgent renders the files hdf owns in .devcontainer/ (paths relative
+// to it) and returns them with the tag of the base image they build.
+func renderAgent(name, forgeName string, spec AgentSpec) (map[string][]byte, string, error) {
+	forge, err := forgeOf(forgeName)
+	if err != nil {
+		return nil, "", err
+	}
+	data := tmplData{Name: name, Spec: spec, RunServices: append([]string{"agent"}, spec.Services...), Forge: forgeName, ForgeImage: forge.Image}
+	funcs := template.FuncMap{
+		"join":  strings.Join,
+		"quote": func(s string) string { b, _ := json.Marshal(s); return string(b) },
+	}
+	files := map[string][]byte{}
+	err = fs.WalkDir(agentFS, "agent", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		raw, err := gositeFS.ReadFile(path)
+		raw, err := agentFS.ReadFile(path)
 		if err != nil {
 			return err
 		}
-		t, err := template.New(path).Option("missingkey=error").Parse(string(raw))
+		t, err := template.New(path).Funcs(funcs).Option("missingkey=error").Parse(string(raw))
 		if err != nil {
 			return err
 		}
@@ -601,20 +538,47 @@ func (g *Gosite) render(dir string, data tmplData, force bool) error {
 		if err := t.Execute(&b, data); err != nil {
 			return err
 		}
-		rel := strings.TrimPrefix(path, root+"/")
+		files[strings.TrimPrefix(path, "agent/")] = b.Bytes()
+		return nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	// The base image's tag follows its files: a change builds a new image.
+	h := sha256.New()
+	var names []string
+	for rel := range files {
+		if strings.HasPrefix(rel, "base/") {
+			names = append(names, rel)
+		}
+	}
+	sort.Strings(names)
+	for _, rel := range names {
+		fmt.Fprintf(h, "%s\x00%d\x00", rel, len(files[rel]))
+		h.Write(files[rel])
+	}
+	return files, "hdf-agent-base:" + forgeName + "-" + hex.EncodeToString(h.Sum(nil))[:12], nil
+}
+
+// write puts the rendered files into .devcontainer/. They are hdf's: a
+// person changes hdf/agent/ instead, and init writes them again.
+func (g *Project) write(dir string, files map[string][]byte) error {
+	var rels []string
+	for rel := range files {
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
+	for _, rel := range rels {
 		dst := filepath.Join(dir, ".devcontainer", rel)
 		mode := os.FileMode(0o644)
-		if rel == "hdf-entrypoint.sh" || rel == "hdf-claude" {
+		if strings.HasSuffix(rel, "hdf-entrypoint.sh") || strings.HasSuffix(rel, "hdf-claude") {
 			mode = 0o755
 		}
 		cur, err := os.ReadFile(dst)
 		switch {
-		case err == nil && bytes.Equal(cur, b.Bytes()):
+		case err == nil && bytes.Equal(cur, files[rel]):
 			g.say("  unchanged  .devcontainer/%s", rel)
-			return nil
-		case err == nil && !force:
-			g.say("  kept       .devcontainer/%s (it differs; --force replaces it)", rel)
-			return nil
+			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
@@ -623,15 +587,15 @@ func (g *Gosite) render(dir string, data tmplData, force bool) error {
 		if err == nil {
 			verb = "replaced"
 		}
-		if err := os.WriteFile(dst, b.Bytes(), mode); err != nil {
+		if err := os.WriteFile(dst, files[rel], mode); err != nil {
 			return err
 		}
 		if err := os.Chmod(dst, mode); err != nil {
 			return err
 		}
 		g.say("  %-10s .devcontainer/%s", verb, rel)
-		return nil
-	})
+	}
+	return nil
 }
 
 // ensureIgnored adds patterns to .gitignore when git does not ignore them yet.
@@ -661,37 +625,6 @@ func ensureIgnored(dir string, patterns ...string) error {
 	return os.WriteFile(gi, []byte(text), 0o644)
 }
 
-var goFromRE = regexp.MustCompile(`(?m)^FROM\s+golang:([0-9]+\.[0-9]+(?:\.[0-9]+)?)`)
-var goModRE = regexp.MustCompile(`(?m)^go\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)`)
-var projectRE = regexp.MustCompile(`(?m)^\s*const\s+Project\s*=\s*"([^"]+)"`)
-
-// detectGoVersion follows the project's dev image, then go.mod.
-func detectGoVersion(dir string) string {
-	if b, err := os.ReadFile(filepath.Join(dir, "deploy", "Dockerfile.dev")); err == nil {
-		if m := goFromRE.FindSubmatch(b); m != nil {
-			return string(m[1])
-		}
-	}
-	if b, err := os.ReadFile(filepath.Join(dir, "go.mod")); err == nil {
-		if m := goModRE.FindSubmatch(b); m != nil {
-			return string(m[1])
-		}
-	}
-	return "1.26"
-}
-
-// detectKeyPrefix reads gosite's `const Project` (the Redis key prefix).
-func detectKeyPrefix(dir string) string {
-	b, err := os.ReadFile(filepath.Join(dir, "internal", "config", "config.go"))
-	if err != nil {
-		return ""
-	}
-	if m := projectRE.FindSubmatch(b); m != nil {
-		return string(m[1]) + ":"
-	}
-	return ""
-}
-
 // RemoveOptions are the flags of `hdf project remove`.
 type RemoveOptions struct {
 	Dir        string
@@ -702,8 +635,8 @@ type RemoveOptions struct {
 	DropWork bool
 }
 
-// Remove takes the project out of the agent infrastructure.
-func (g *Gosite) Remove(ctx context.Context, o RemoveOptions) error {
+// Remove takes the project's agent environment off this machine.
+func (g *Project) Remove(ctx context.Context, o RemoveOptions) error {
 	dir, err := filepath.Abs(o.Dir)
 	if err != nil {
 		return err
@@ -722,28 +655,22 @@ func (g *Gosite) Remove(ctx context.Context, o RemoveOptions) error {
 	if found := g.unsavedWork(ctx, workspaceDir(name)); found != "" && !o.DropWork {
 		return fmt.Errorf("the agent's workspace %s has %s: push or copy them, or run again with --drop-work", workspaceDir(name), found)
 	}
-	p, _, _, err := g.project(name, "", nil)
-	if err != nil {
-		return err
+	e := g.Engine.Or()
+	down := []string{"-p", "hdf-" + name, "down", "--remove-orphans"}
+	if o.DropData {
+		down = append(down, "--volumes")
 	}
-	if _, err := g.R.Run(ctx, nil, g.Engine.Or().Bin, g.Engine.Or().ComposeArgs("-p", "hdf-"+name, "down", "--volumes", "--remove-orphans")...); err != nil {
-		return err
-	}
-	g.say("stopped the agent stack hdf-%s and removed its volumes", name)
-	if err := g.Infra.Up(ctx); err != nil {
-		return err
-	}
-	if err := g.Infra.Deprovision(ctx, p, o.DropData); err != nil {
+	if _, err := g.R.Run(ctx, nil, e.Bin, e.ComposeArgs(down...)...); err != nil {
 		return err
 	}
 	if o.DropData {
-		g.say("removed users and data of %s from the agent infrastructure", name)
+		g.say("stopped the agent stack hdf-%s and removed its volumes (the services' data and the agent's Claude login)", name)
 	} else {
-		g.say("removed users of %s (data kept; --drop-data removes it)", name)
+		g.say("stopped the agent stack hdf-%s (its volumes stay; --drop-data removes them)", name)
 	}
 	if o.RestoreEnv && own {
 		envPath := filepath.Join(dir, ".env")
-		src := filepath.Join(g.Home, ".config", "gosite", name+".env")
+		src := filepath.Join(envDir(), name+".env")
 		if target, err := os.Readlink(envPath); err == nil && target == src {
 			if err := os.Remove(envPath); err != nil {
 				return err
@@ -773,15 +700,17 @@ func (g *Gosite) Remove(ctx context.Context, o RemoveOptions) error {
 
 // SeedOptions are the flags of `hdf project seed`.
 type SeedOptions struct {
-	Name          string
-	Dir           string
-	FromContainer string
-	FromDB        string
-	File          string
+	Name string
+	Dir  string
+	// Args go to the project's seed script.
+	Args []string
 }
 
-// Seed loads test data into the project's agent database.
-func (g *Gosite) Seed(ctx context.Context, o SeedOptions) error {
+// Seed runs the project's hdf/agent/seed on this machine, with the agent
+// stack's names in its environment: HDF_PROJECT, HDF_COMPOSE_FILE (the
+// stack's compose file), HDF_ENGINE (the engine's command) and
+// HDF_WORKSPACE. The script loads the test data it knows how to load.
+func (g *Project) Seed(ctx context.Context, o SeedOptions) error {
 	dir, err := filepath.Abs(o.Dir)
 	if err != nil {
 		return err
@@ -790,44 +719,27 @@ func (g *Gosite) Seed(ctx context.Context, o SeedOptions) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(config.ProjectDir(name)); err != nil {
-		return fmt.Errorf("%s is not set up: run hdf project init first", name)
-	}
-	p, _, _, err := g.project(name, "", nil)
+	local, err := config.ReadEnv(filepath.Join(dir, ".devcontainer", ".env"))
 	if err != nil {
 		return err
 	}
-	var data string
-	switch {
-	case o.File != "" && o.FromContainer != "":
-		return errors.New("use --file or --from-container, not both")
-	case o.File != "":
-		b, err := os.ReadFile(o.File)
-		if err != nil {
-			return err
-		}
-		data = string(b)
-	case o.FromContainer != "":
-		db := o.FromDB
-		if db == "" {
-			db = p.DB
-		}
-		if data, err = g.Infra.Export(ctx, o.FromContainer, db); err != nil {
-			return err
-		}
-	default:
-		return errors.New("give --from-container NAME [--db NAME] or --file PATH")
+	if local.Values["HDF_PROJECT"] != name {
+		return fmt.Errorf("%s is not set up in this checkout: run hdf project init first", name)
 	}
-	if strings.TrimSpace(data) == "" {
-		return errors.New("the source has no documents")
+	script := filepath.Join(dir, agentSeed)
+	if fi, err := os.Stat(script); err != nil || fi.Mode()&0o111 == 0 {
+		return fmt.Errorf("%s is missing or not executable: the project writes it (see docs/agent-files.md)", agentSeed)
 	}
-	if err := g.Infra.Up(ctx); err != nil {
-		return err
+	cmd := exec.CommandContext(ctx, script, o.Args...)
+	cmd.Dir = dir
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, g.Out, g.Out
+	cmd.Env = append(os.Environ(),
+		"HDF_PROJECT="+name,
+		"HDF_COMPOSE_FILE="+filepath.Join(dir, ".devcontainer", "compose.yml"),
+		"HDF_ENGINE="+g.Engine.Or().Bin,
+		"HDF_WORKSPACE="+local.Values["HDF_WORKSPACE"])
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: %w", agentSeed, err)
 	}
-	n, err := g.Infra.Seed(ctx, p, data)
-	if err != nil {
-		return err
-	}
-	g.say("loaded %d collections into %s (agent database)", n, p.DB)
 	return nil
 }

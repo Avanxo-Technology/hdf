@@ -1,0 +1,7 @@
+meta: { level: project, name: hdfe2e-app }
+repository:
+  branches:
+    work: ["feature/*"]
+    qa: development
+isolation:
+  network_allowlist: [cdn.jsdelivr.net]

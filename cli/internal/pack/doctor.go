@@ -31,7 +31,7 @@ func (e *DoctorFailed) Error() string {
 // config.Dir(), the plugins in Claude Code), then the project in dir when it
 // has HDF profiles. It prints one line per check and returns *DoctorFailed
 // when any check fails.
-func (g *Gosite) Doctor(ctx context.Context, dir string) error {
+func (g *Project) Doctor(ctx context.Context, dir string) error {
 	failed := 0
 	line := func(ok bool, what, fix string) {
 		if ok {
@@ -131,7 +131,7 @@ func (g *Gosite) Doctor(ctx context.Context, dir string) error {
 // notInClaude returns the plugins that Claude Code has not installed and
 // enabled (claude plugin list --json: one object per install, id
 // name@marketplace).
-func (g *Gosite) notInClaude(ctx context.Context, plugins []string) ([]string, error) {
+func (g *Project) notInClaude(ctx context.Context, plugins []string) ([]string, error) {
 	out, err := g.R.Run(ctx, nil, "claude", "plugin", "list", "--json")
 	if err != nil {
 		return plugins, err

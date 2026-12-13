@@ -14,7 +14,7 @@ import (
 const both = `[{"id":"hdf@hdf-claude","enabled":true,"scope":"user"},{"id":"hdf-tools@hdf-claude","enabled":true,"scope":"user"}]`
 
 func TestDoctor(t *testing.T) {
-	g, _, r, out := setup(t)
+	g, r, out := setup(t)
 	ctx := context.Background()
 	saved := lookPath
 	lookPath = func(name string) (string, error) { return filepath.Join(config.Dir(), "bin", name), nil }

@@ -34,7 +34,7 @@ func noLogin(t *testing.T, logged bool) {
 const sessionOrg = orgProfile + "  agent_auth: session\n"
 
 func TestInitRecordsAgentAuthAndChecksSession(t *testing.T) {
-	g, _, _, out := setup(t)
+	g, _, out := setup(t)
 	noLogin(t, false)
 	ctx := context.Background()
 	dir := profiledProject(t, sessionOrg, projectProfile)
@@ -86,7 +86,7 @@ func TestInitRecordsAgentAuthAndChecksSession(t *testing.T) {
 }
 
 func TestInitAgentAuthFlag(t *testing.T) {
-	g, _, _, _ := setup(t)
+	g, _, _ := setup(t)
 	ctx := context.Background()
 	dir := profiledProject(t, sessionOrg, projectProfile)
 	if err := initUntilCheck(ctx, g, InitOptions{Dir: dir, MoveEnv: true, AgentAuth: config.AuthAPIKey}); err != nil {
@@ -101,7 +101,7 @@ func TestInitAgentAuthFlag(t *testing.T) {
 }
 
 func TestInitNameFromProfileAndRename(t *testing.T) {
-	g, _, _, out := setup(t)
+	g, _, out := setup(t)
 	ctx := context.Background()
 	dir := profiledProject(t, orgProfile, projectProfile)
 	if err := initUntilCheck(ctx, g, InitOptions{Dir: dir, MoveEnv: true}); err != nil {

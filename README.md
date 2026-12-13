@@ -103,8 +103,9 @@ control, outside the agent's session. A protected mechanism then executes it.
 ## Agent devcontainer
 
 `hdf project init` writes the agent's `.devcontainer/` (one place:
-`cli/internal/pack/gosite/devcontainer/`). The image has Go, Claude Code
-(pinned), gh, jq and yq (checksum-verified). At start, `hdf-entrypoint.sh` runs
+`cli/internal/pack/agent/`). The base image has Claude Code (pinned), the
+forge's tool, Chromium, jq and yq (checksum-verified); the project adds its
+own tools and services in `hdf/agent/` ([Agent files](docs/agent-files.md)). At start, `hdf-entrypoint.sh` runs
 as root once: it limits outbound traffic to `base-allowlist.txt`, the tracker's
 hosts and the hosts in the project's `isolation.network_allowlist` and
 `data.authorized_destinations`, through a local DNS that adds each address it

@@ -37,7 +37,7 @@ func keyHelp(k string, setup config.Setup, desc tracker.Description) string {
 // ones, or every one with all (Enter keeps a value). With session it offers
 // to remove an Anthropic key, which Claude Code would use instead of the
 // subscription. It reports whether it changed the file.
-func (g *Gosite) askKeys(agentEnv string, setup config.Setup, all bool) (bool, error) {
+func (g *Project) askKeys(agentEnv string, setup config.Setup, all bool) (bool, error) {
 	if g.Ask == nil {
 		return false, errors.New("hdf project keys asks at a terminal: run it in one, or edit " + agentEnv)
 	}
@@ -102,7 +102,7 @@ type KeysOptions struct {
 
 // Keys asks for the agent's keys of a project that is set up, then runs the
 // readiness check.
-func (g *Gosite) Keys(o KeysOptions) error {
+func (g *Project) Keys(o KeysOptions) error {
 	dir, err := filepath.Abs(o.Dir)
 	if err != nil {
 		return err

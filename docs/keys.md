@@ -12,8 +12,10 @@ A fine-grained token that you create:
 1. Open https://github.com/settings/personal-access-tokens/new
 2. Resource owner: the organization. Repository access: only the project's
    repository.
-3. Permissions: Contents and Pull requests read and write; Actions, Commit
-   statuses and Metadata read.
+3. Permissions: Contents and Pull requests read and write; Actions, Checks,
+   Commit statuses and Metadata read. The Evaluator reads the pull request's
+   CI checks (`gh pr checks`) with Checks and Commit statuses read: without
+   them it cannot see whether CI passed.
 4. If you are not an organization admin, the request waits until an admin
    approves it. Ask one.
 

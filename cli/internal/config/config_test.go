@@ -24,7 +24,7 @@ func profiles(t *testing.T, org, proj string) string {
 
 func TestLoadSetup(t *testing.T) {
 	org := "repository: { branches: { work: REQUIRED, qa: REQUIRED }, agent_author: { email: agent@example.test } }\n" +
-		"isolation: { host_role: specialist, agent_workspace: own_clone, agent_auth: session }\n" +
+		"isolation: { host_role: specialist, agent_workspace: own_clone, agent_auth: session, agent_permission_mode: acceptEdits }\n" +
 		"workflow: { tracker_adapter: plane, tracker_host: plane.example.test, tracker_project_id: REQUIRED, tracker_options: { workspace: acme, bots: a } }\n"
 	proj := "meta: { name: site-a }\nrepository: { repo: acme/site-a, branches: { work: [\"feature/*\", \"fix/*\"], qa: development } }\n" +
 		"workflow: { tracker_project_id: 42, tracker_options: { bots: b } }\n"
@@ -33,7 +33,7 @@ func TestLoadSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Setup{Name: "site-a", Forge: "github", Repo: "acme/site-a", WorkBranches: []string{"feature/*", "fix/*"}, QABranches: []string{"development"},
-		HostRole: "specialist", AgentWorkspace: WorkspaceOwnClone, AgentAuth: AuthSession,
+		HostRole: "specialist", AgentWorkspace: WorkspaceOwnClone, AgentAuth: AuthSession, AgentPermissionMode: "acceptEdits",
 		Tracker: "plane", TrackerConfig: map[string]string{"host": "plane.example.test", "project": "42", "workspace": "acme", "bots": "b"},
 		AgentName: "HDF Agent", AgentEmail: "agent@example.test"}
 	if !reflect.DeepEqual(s, want) {
@@ -58,6 +58,7 @@ func TestLoadSetupRejects(t *testing.T) {
 		{"isolation: { agent_workspace: shared }\n", "agent_workspace"},
 		{"isolation: { host_role: generator }\n", "host_role"},
 		{"isolation: { agent_auth: codex }\n", "agent_auth"},
+		{"isolation: { agent_permission_mode: yolo }\n", "agent_permission_mode \"yolo\": use one of"},
 		{"repository: { branches: { work: [1] } }\n", "repository.branches.work"},
 		{"github: { repo: acme/site-a }\n", "move it to repository"},
 		{"repository: { branches: { qa: { name: x } } }\n", "repository.branches.qa"},
@@ -100,5 +101,17 @@ func TestRecordAgentAuth(t *testing.T) {
 	}
 	if err := RecordAgentAuth(dir, "codex"); err == nil {
 		t.Fatal("unknown value")
+	}
+}
+
+func TestLoadProfileHandoff(t *testing.T) {
+	org := "workflow: { tracker_adapter: fake, tracker_project_id: 1, timezone: UTC, states: { ready: todo }, handoff: { generator_to_evaluator: automatic } }\ntelemetry: { sink: fake-internal-notes }\n"
+	p, err := LoadProfile(profiles(t, org, "meta: {}\n"))
+	if err != nil || p.Handoff != HandoffAutomatic {
+		t.Fatalf("org: %q %v", p.Handoff, err)
+	}
+	p, err = LoadProfile(profiles(t, org, "workflow: { handoff: { generator_to_evaluator: manual } }\n"))
+	if err != nil || p.Handoff != "manual" {
+		t.Fatalf("the project wins: %q %v", p.Handoff, err)
 	}
 }

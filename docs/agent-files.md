@@ -26,12 +26,14 @@ ARG HDF_AGENT_BASE
 FROM ${HDF_AGENT_BASE}
 ```
 
-Earlier stages are fine, for tools you build or copy:
+Earlier stages are fine, for tools you build or copy. Declare
+`ARG HDF_AGENT_BASE` before the first `FROM`: an `ARG` after a `FROM` belongs
+to that stage only, and the build stops with "base name should not be blank".
 
 ```dockerfile
+ARG HDF_AGENT_BASE
 FROM golang:1.26-bookworm AS go
 
-ARG HDF_AGENT_BASE
 FROM ${HDF_AGENT_BASE}
 COPY --from=go /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:/home/agente/go/bin:$PATH GOPATH=/home/agente/go
@@ -108,9 +110,9 @@ hdf firewall add https://cdn.jsdelivr.net/npm/some-lib
 `hdf/agent/Dockerfile`:
 
 ```dockerfile
+ARG HDF_AGENT_BASE
 FROM golang:1.26-bookworm AS go
 
-ARG HDF_AGENT_BASE
 FROM ${HDF_AGENT_BASE}
 COPY --from=go /usr/local/go /usr/local/go
 ENV PATH=/usr/local/go/bin:/home/agente/go/bin:$PATH GOPATH=/home/agente/go

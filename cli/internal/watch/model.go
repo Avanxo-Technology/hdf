@@ -21,6 +21,9 @@ type Options struct {
 	Anim         bool
 	Color        bool
 	Wall         bool // one project for an office screen: read from a distance, no keys but quit
+	// Role, when set, says the active maintainer role and its time left ("" when
+	// the host role applies). It is read on every frame: the role expires.
+	Role func() string
 }
 
 const (

@@ -385,6 +385,9 @@ func Bars(t Task, a Activity, now time.Time, frame, width int, anim bool, th The
 		n := int(math.Round(float64(bw) * float64(s.Dur) / float64(max(top, time.Second))))
 		n = min(max(n, 1), bw)
 		who, waiting := waitsFor[s.State]
+		if t.Internal && s.State == notes.Delivery {
+			who = "specialist"
+		}
 		st := th.Done
 		switch {
 		case s.State == notes.Blocked:

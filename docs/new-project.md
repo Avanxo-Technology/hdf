@@ -91,5 +91,6 @@ With `isolation.agent_auth: session` and no token, sign the agent in once:
 ## 7. First task
 
 In Claude Code on your machine: `/hdf-tools:hdf-plan <TICKET>`. Claude
-proposes the plan; you approve each step. Then the agent works on it in its
-container: `hdf agent up --task <TICKET>`.
+proposes the plan; you approve each step. Then the agents work on it in their
+container: `hdf agent run --task <TICKET> --handoff` (the Generator, then the
+Evaluator).

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -215,7 +216,21 @@ func (s *Service) Show(ctx context.Context, ref string) error {
 	}
 	fmt.Fprintln(s.Out)
 	if l.State.State == notes.Blocked {
-		fmt.Fprintf(s.Out, "Blocked; returns to %s when unblocked.\n", l.State.BeforeBlocked)
+		fmt.Fprintf(s.Out, "Blocked (reason: %s); returns to %s when unblocked.\n", orDash(blockReason(l.State)), l.State.BeforeBlocked)
+	}
+	if l.State.Internal {
+		fmt.Fprintln(s.Out, "Internal task: no client verdict; from delivery it goes to closure.")
+	}
+	if n := len(l.State.Evaluations); n > 0 && l.State.Result != "" {
+		e := l.State.Evaluations[n-1]
+		fmt.Fprintf(s.Out, "Evaluation: %s (attempt %d, evidence %s, %s by %s).\n",
+			e.Result, e.Attempt, orDash(e.Evidence), e.At.In(s.Profile.Timezone).Format("2006-01-02 15:04"), orDash(e.Author))
+		if e.Text != "" {
+			fmt.Fprintln(s.Out, indent(e.Text))
+		}
+	}
+	if d := strings.TrimSpace(l.Task.Description); d != "" {
+		fmt.Fprintf(s.Out, "\nDescription (%s):\n%s\n", s.trackerName(ctx), d)
 	}
 	if l.State.Previous != "" {
 		fmt.Fprintf(s.Out, "Replaces %s after a client rejection.\n", l.State.Previous)
@@ -245,8 +260,107 @@ func (s *Service) Show(ctx context.Context, ref string) error {
 	return nil
 }
 
+// blockReason is the reason of the note that last blocked the task.
+func blockReason(t notes.Task) string {
+	for i := len(t.Events) - 1; i >= 0; i-- {
+		if t.Events[i].To == notes.Blocked {
+			return t.Events[i].Reason
+		}
+	}
+	return ""
+}
+
 // Move validates a transition, writes the internal note, then moves the
 // tracker status when the HDF state maps to another one.
+// Notes prints every HDF note of a task in time order: what each records
+// (state, attempt, HP, DRIVE, reason, evidence, result) and its text, then
+// the notes that do not count and why.
+func (s *Service) Notes(ctx context.Context, ref string) error {
+	t, err := s.Tracker.Find(ctx, ref)
+	if err != nil {
+		return err
+	}
+	cs, err := s.Tracker.Notes(ctx, []tracker.Task{t})
+	if err != nil {
+		return err
+	}
+	type row struct {
+		at   time.Time
+		head string
+		text string
+	}
+	var rows []row
+	for _, c := range cs {
+		if c.TaskID != t.ID {
+			continue
+		}
+		e, ok, perr := notes.Parse(c.Body)
+		if !ok {
+			continue
+		}
+		at, _ := parseTime(c.CreatedAt)
+		if perr != nil {
+			rows = append(rows, row{at, fmt.Sprintf("note %s by %s: does not parse (%v)", c.ID, orDash(c.Author), perr), ""})
+			continue
+		}
+		rows = append(rows, row{at, noteHead(e, c, at, s.Profile.Timezone), e.Text})
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].at.Before(rows[j].at) })
+	fmt.Fprintf(s.Out, "%s  %s\n", t.Ticket, t.Title)
+	if len(rows) == 0 {
+		fmt.Fprintln(s.Out, "No HDF notes yet.")
+	}
+	for _, r := range rows {
+		fmt.Fprintln(s.Out, r.head)
+		if r.text != "" {
+			fmt.Fprintln(s.Out, indent(r.text))
+		}
+	}
+	_, warn := replay(cs, t.ID)
+	for _, w := range warn {
+		fmt.Fprintln(s.Out, "warning:", w)
+	}
+	return nil
+}
+
+func noteHead(e notes.Event, c tracker.Note, at time.Time, tz *time.Location) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s  %s", at.In(tz).Format("2006-01-02 15:04"), e.Type)
+	if e.Type == notes.Attempt {
+		fmt.Fprintf(&b, " %s", e.Result)
+	} else if e.From != "" {
+		fmt.Fprintf(&b, " %s -> %s", e.From, e.To)
+	} else {
+		fmt.Fprintf(&b, " -> %s", e.To)
+	}
+	fmt.Fprintf(&b, "  fn=%s attempt=%d", e.Fn, e.Attempt)
+	for _, kv := range [][2]string{{"hp", hpOrEmpty(e.HP)}, {"drive", e.Drive}, {"reason", e.Reason}, {"evidence", e.Evidence}, {"prev", e.Previous}} {
+		if kv[1] != "" {
+			fmt.Fprintf(&b, " %s=%s", kv[0], kv[1])
+		}
+	}
+	if e.Internal {
+		b.WriteString(" internal")
+	}
+	if !c.Internal {
+		b.WriteString(" (visible outside the team: ignored)")
+	}
+	fmt.Fprintf(&b, "  by %s", orDash(c.Author))
+	return b.String()
+}
+
+func hpOrEmpty(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strconv.Itoa(n)
+}
+
+// indent prints text for people under a note, two spaces in.
+func indent(text string) string {
+	return "  " + strings.ReplaceAll(strings.TrimSpace(text), "\n", "\n  ")
+}
+
 func (s *Service) Move(ctx context.Context, ref string, r notes.Request, text string) error {
 	l, err := s.Load(ctx, ref)
 	if err != nil {
@@ -328,6 +442,16 @@ func (s *Service) Use(ctx context.Context, ref string) error {
 var ErrNoCurrent = errors.New("no current task: choose one with `hdf task use <ticket>`")
 
 // Current returns the current ticket of this machine or container.
+// Remark writes an internal note for people on a task, outside the HDF
+// telemetry (no marker): e.g. a recorded exception.
+func (s *Service) Remark(ctx context.Context, ref, text string) error {
+	t, err := s.Tracker.Find(ctx, ref)
+	if err != nil {
+		return err
+	}
+	return s.Tracker.AddNote(ctx, t, text)
+}
+
 func (s *Service) Current() (string, error) {
 	b, err := os.ReadFile(s.currentFile())
 	if errors.Is(err, os.ErrNotExist) {

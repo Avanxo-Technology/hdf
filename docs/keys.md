@@ -39,6 +39,20 @@ The project profile says which one (`isolation.agent_auth`):
   and bill the Console. `hdf project check` fails when it is set.
 - `api_key`: the Console key of the client's workspace (`ANTHROPIC_API_KEY`).
 
+## A QA site behind basic auth: `QA_BASIC_AUTH` (optional)
+
+The Evaluator cannot run `curl`: it reads the QA site with its browser. When
+the site asks for a user and a password:
+
+1. Set `environments.qa.url` in `hdf/profile.yml` (https), and its host in
+   `isolation.network_allowlist`.
+2. Add `QA_BASIC_AUTH=user:password` to `agent.env`. `hdf project keys` does
+   not ask for it.
+3. Run `hdf project init`, then `hdf agent down` and `hdf agent up`.
+
+The browser sends the password to that site only. The agent can read it, as it
+can read its other keys: use a password that opens nothing but QA.
+
 ## Your own token (specialist)
 
 `hdf task` on your machine uses your own tracker token, not the bot's. See

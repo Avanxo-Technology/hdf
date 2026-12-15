@@ -69,6 +69,27 @@ func TestLoadSetupRejects(t *testing.T) {
 	}
 }
 
+func TestLoadSetupQAOrigin(t *testing.T) {
+	for url, want := range map[string]string{
+		"":                                 "",
+		"REQUIRED":                         "",
+		"https://QA.example.test/path?x=1": "https://qa.example.test",
+		"https://qa.example.test:443":      "https://qa.example.test",
+		"https://qa.example.test:8443":     "https://qa.example.test:8443",
+	} {
+		s, err := LoadSetup(profiles(t, "meta: {}\n", "environments: { qa: { url: \""+url+"\", cost: REQUIRED } }\n"))
+		if err != nil || s.QAOrigin != want {
+			t.Errorf("%q: got %q %v, want %q", url, s.QAOrigin, err, want)
+		}
+	}
+	for _, url := range []string{"http://qa.example.test", "qa.example.test", "https://user:hunter2@qa.example.test"} {
+		_, err := LoadSetup(profiles(t, "meta: {}\n", "environments: { qa: { url: \""+url+"\" } }\n"))
+		if err == nil || !strings.Contains(err.Error(), "environments.qa.url") || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%q: err = %v", url, err)
+		}
+	}
+}
+
 func TestRecordAgentAuth(t *testing.T) {
 	// Under an existing isolation block, with its indent; comments stay.
 	proj := "# project\nmeta: { name: site-a }\n\nisolation:\n    # QA hosts\n    network_allowlist: [qa.example.com]\n\nexceptions: []\n"

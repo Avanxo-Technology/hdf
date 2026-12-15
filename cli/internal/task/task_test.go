@@ -299,3 +299,33 @@ func TestShowDescriptionAndBlockReason(t *testing.T) {
 		}
 	}
 }
+
+func TestShowEvaluation(t *testing.T) {
+	// The generator reads hdf task show to know whether it reworks a task.
+	s, _, out := setup(t)
+	f := trackertest.NewFake(tracker.Task{ID: "121", Ticket: "ABC-15", Title: "Página", Status: "planned"})
+	f.Desc.Transitions = transitions
+	s.Tracker = f
+	ctx := context.Background()
+	for _, r := range []notes.Request{
+		{To: "planning", Fn: "specialist"},
+		{To: "ready", Fn: "specialist", HP: 3, Drive: "D2,R2,I2,V2,E2"},
+		{To: "executing", Fn: "generator"},
+		{To: "evaluating", Fn: "evaluator", Evidence: "https://github.com/o/r/pull/7"},
+	} {
+		if err := s.Move(ctx, "ABC-15", r, ""); err != nil {
+			t.Fatalf("move to %s: %v", r.To, err)
+		}
+	}
+	out.Reset()
+	if err := s.Show(ctx, "ABC-15"); err != nil || strings.Contains(out.String(), "Evaluation:") {
+		t.Fatalf("no verdict yet: %v\n%s", err, out)
+	}
+	if err := s.Verdict(ctx, "ABC-15", "fail", "https://github.com/o/r/pull/7", ""); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := s.Show(ctx, "ABC-15"); err != nil || !strings.Contains(out.String(), "Evaluation: fail (attempt 1, evidence https://github.com/o/r/pull/7, ") {
+		t.Fatalf("verdict: %v\n%s", err, out)
+	}
+}

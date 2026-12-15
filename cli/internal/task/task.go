@@ -217,6 +217,11 @@ func (s *Service) Show(ctx context.Context, ref string) error {
 	if l.State.State == notes.Blocked {
 		fmt.Fprintf(s.Out, "Blocked (reason: %s); returns to %s when unblocked.\n", orDash(blockReason(l.State)), l.State.BeforeBlocked)
 	}
+	if n := len(l.State.Evaluations); n > 0 && l.State.Result != "" {
+		e := l.State.Evaluations[n-1]
+		fmt.Fprintf(s.Out, "Evaluation: %s (attempt %d, evidence %s, %s by %s).\n",
+			e.Result, e.Attempt, orDash(e.Evidence), e.At.In(s.Profile.Timezone).Format("2006-01-02 15:04"), orDash(e.Author))
+	}
 	if d := strings.TrimSpace(l.Task.Description); d != "" {
 		fmt.Fprintf(s.Out, "\nDescription (%s):\n%s\n", s.trackerName(ctx), d)
 	}

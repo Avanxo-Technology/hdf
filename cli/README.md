@@ -333,7 +333,9 @@ hdf writes the session's log itself:
    `executing` (it moves the task to `evaluating`) or on `evaluating` without
    a result. In another state hdf stops and says which state the task is in.
 2. Stops when a session that `hdf agent run` started still runs in the
-   container. When the container runs with another role, removes it. Then
+   container. Otherwise it removes the agent's container, so each session
+   starts with the current role, firewall hosts and keys (the entrypoint
+   reads them only at start; the project's services keep running). Then
    brings the stack up as `hdf agent up --role` does, and checks
    `HDF_AGENT_ROLE` and `/etc/hdf/role` in the container.
 3. With `isolation.agent_workspace: own_clone`, updates the agent's clone in
@@ -353,7 +355,9 @@ hdf writes the session's log itself:
    `default`, `dontAsk`, `manual`, `plan`). The log goes to
    `.hdf/runs/TICKET-ROLE-TIMESTAMP.log` in the developer's checkout
    (`/workspace/.hdf/runs/` in the container), next to a `.status` file;
-   hdf prints its path and returns.
+   hdf prints its path and returns. The log fills while the agent works:
+   one JSON event per line (`--output-format stream-json`); the last line,
+   `"type":"result"`, holds the agent's final answer.
 5. With `--handoff`, or `workflow.handoff.generator_to_evaluator: automatic`
    in the profile, it waits for the Generator to end (it checks every 15
    seconds). When the Generator exits with code 0 and the task lets the

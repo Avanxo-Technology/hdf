@@ -398,3 +398,37 @@ func TestPromptsReadTheDescription(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentRunStartsANewContainerEachTime(t *testing.T) {
+	// A container with the same role is started again too: the firewall's
+	// hosts and the agent's keys are read only when it starts.
+	s, _ := taskIn(t, toPlanning, toReady)
+	st := &fakeStack{role: "generator", clean: true}
+	r, out := newTestRun(s, st, "generator")
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !st.has("rm", "--stop", "--force", "agent") || !strings.Contains(out.String(), "with the current firewall and keys") {
+		t.Fatalf("same role: %v\n%s", st.calls, out)
+	}
+	// With no container there is nothing to remove.
+	s, _ = taskIn(t, toPlanning, toReady)
+	st = &fakeStack{clean: true}
+	r, _ = newTestRun(s, st, "generator")
+	if err := r.Run(context.Background()); err != nil || st.has("rm", "--stop") {
+		t.Fatalf("no container: %v %v", err, st.calls)
+	}
+}
+
+func TestAgentRunStreamsTheLog(t *testing.T) {
+	if !strings.Contains(startScript, `--output-format stream-json --verbose </dev/null >"$log" 2>&1`) {
+		t.Fatalf("start script: %s", startScript)
+	}
+}
+
+func TestGeneratorPromptGivesTheReworkReason(t *testing.T) {
+	p := prompt("generator", "ABC-15")
+	if !strings.Contains(p, "hdf task move executing --reason criteria_failed") || !strings.Contains(p, "--reason review_changes") {
+		t.Fatalf("prompt: %s", p)
+	}
+}

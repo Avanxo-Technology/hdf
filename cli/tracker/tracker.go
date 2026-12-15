@@ -58,6 +58,10 @@ type Task struct {
 	// Kind and Units are optional details a tracker may have (type, quota).
 	Kind  string `json:"kind,omitempty"`
 	Units int    `json:"units,omitempty"`
+	// Description is what the task asks for, as plain text ("" when the
+	// tracker has none or the adapter does not read it). The agents read it
+	// with hdf task show.
+	Description string `json:"description,omitempty"`
 }
 
 // Note is a comment on a task.

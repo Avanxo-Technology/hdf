@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -72,7 +73,14 @@ type Profile struct {
 	// WIPLimitHP is limits.wip_limit_hp; 0 while the profile leaves it REQUIRED.
 	WIPLimitHP   int
 	BlockedInWIP bool
+	// Handoff is workflow.handoff.generator_to_evaluator: HandoffAutomatic
+	// starts the Evaluator when the Generator leaves the task in evaluating.
+	Handoff string
 }
+
+// HandoffAutomatic is the workflow.handoff.generator_to_evaluator value that
+// starts the Evaluator after the Generator without a person in between.
+const HandoffAutomatic = "automatic"
 
 type rawProfile struct {
 	Workflow struct {
@@ -82,6 +90,9 @@ type rawProfile struct {
 		RequireTask  *bool             `yaml:"require_task_before_work"`
 		RequireHP    *bool             `yaml:"require_hp_before_execution"`
 		BlockedInWIP *bool             `yaml:"blocked_counts_in_wip"`
+		Handoff      struct {
+			GeneratorToEvaluator string `yaml:"generator_to_evaluator"`
+		} `yaml:"handoff"`
 	} `yaml:"workflow"`
 	Limits struct {
 		WIPLimitHP string `yaml:"wip_limit_hp"`
@@ -111,6 +122,7 @@ func LoadProfile(projectDir string) (Profile, error) {
 		TelemetrySink: firstStr(proj.Telemetry.Sink, org.Telemetry.Sink),
 		Marker:        firstStr(proj.Telemetry.Marker, org.Telemetry.Marker),
 		BlockedInWIP:  firstBool(proj.Workflow.BlockedInWIP, org.Workflow.BlockedInWIP),
+		Handoff:       firstStr(proj.Workflow.Handoff.GeneratorToEvaluator, org.Workflow.Handoff.GeneratorToEvaluator),
 	}
 	if n, err := strconv.Atoi(firstStr(proj.Limits.WIPLimitHP, org.Limits.WIPLimitHP)); err == nil && n > 0 {
 		p.WIPLimitHP = n
@@ -159,6 +171,10 @@ const (
 	AuthAPIKey = "api_key"
 )
 
+// PermissionModes are the values of isolation.agent_permission_mode: the
+// --permission-mode choices of Claude Code.
+var PermissionModes = []string{"acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "manual", "plan"}
+
 // Setup holds the profile values that decide whether a project's agent
 // environment is ready (hdf project check).
 type Setup struct {
@@ -180,6 +196,9 @@ type Setup struct {
 	AgentWorkspace string
 	// AgentAuth is isolation.agent_auth (default AuthAPIKey).
 	AgentAuth string
+	// AgentPermissionMode is isolation.agent_permission_mode: the Claude Code
+	// permission mode of the sessions `hdf agent run` starts ("" when unset).
+	AgentPermissionMode string
 	// ProjectAgentAuth is true when the project profile sets agent_auth
 	// itself; hdf project init records the choice there when it does not.
 	ProjectAgentAuth bool
@@ -203,6 +222,7 @@ type rawSetup struct {
 		HostRole       string `yaml:"host_role"`
 		AgentWorkspace string `yaml:"agent_workspace"`
 		AgentAuth      string `yaml:"agent_auth"`
+		PermissionMode string `yaml:"agent_permission_mode"`
 	} `yaml:"isolation"`
 	Workflow rawTracker `yaml:"workflow"`
 }
@@ -263,17 +283,18 @@ func LoadSetup(projectDir string) (Setup, error) {
 	}
 	pr, or := proj.Repository, org.Repository
 	s := Setup{
-		Name:             proj.Meta.Name,
-		Forge:            firstStr(pr.Forge, or.Forge, "github"),
-		Repo:             firstStr(pr.Repo, or.Repo),
-		HostRole:         firstStr(proj.Isolation.HostRole, org.Isolation.HostRole),
-		AgentWorkspace:   firstStr(proj.Isolation.AgentWorkspace, org.Isolation.AgentWorkspace),
-		AgentAuth:        firstStr(proj.Isolation.AgentAuth, org.Isolation.AgentAuth),
-		ProjectAgentAuth: proj.Isolation.AgentAuth != "",
-		Tracker:          firstStr(proj.Workflow.Tracker, org.Workflow.Tracker),
-		TrackerConfig:    trackerConfig(org.Workflow, proj.Workflow),
-		AgentName:        firstStr(pr.AgentAuthor.Name, or.AgentAuthor.Name, "HDF Agent"),
-		AgentEmail:       firstStr(pr.AgentAuthor.Email, or.AgentAuthor.Email),
+		Name:                proj.Meta.Name,
+		Forge:               firstStr(pr.Forge, or.Forge, "github"),
+		Repo:                firstStr(pr.Repo, or.Repo),
+		HostRole:            firstStr(proj.Isolation.HostRole, org.Isolation.HostRole),
+		AgentWorkspace:      firstStr(proj.Isolation.AgentWorkspace, org.Isolation.AgentWorkspace),
+		AgentAuth:           firstStr(proj.Isolation.AgentAuth, org.Isolation.AgentAuth),
+		ProjectAgentAuth:    proj.Isolation.AgentAuth != "",
+		AgentPermissionMode: firstStr(proj.Isolation.PermissionMode, org.Isolation.PermissionMode),
+		Tracker:             firstStr(proj.Workflow.Tracker, org.Workflow.Tracker),
+		TrackerConfig:       trackerConfig(org.Workflow, proj.Workflow),
+		AgentName:           firstStr(pr.AgentAuthor.Name, or.AgentAuthor.Name, "HDF Agent"),
+		AgentEmail:          firstStr(pr.AgentAuthor.Email, or.AgentAuthor.Email),
 	}
 	var err error
 	if s.WorkBranches, err = branches("repository.branches.work", pr.Branches.Work, or.Branches.Work); err != nil {
@@ -295,6 +316,9 @@ func LoadSetup(projectDir string) (Setup, error) {
 	case AuthSession, AuthAPIKey:
 	default:
 		return Setup{}, fmt.Errorf("profile: isolation.agent_auth %q: use %s or %s", s.AgentAuth, AuthSession, AuthAPIKey)
+	}
+	if s.AgentPermissionMode != "" && !slices.Contains(PermissionModes, s.AgentPermissionMode) {
+		return Setup{}, fmt.Errorf("profile: isolation.agent_permission_mode %q: use one of %s", s.AgentPermissionMode, strings.Join(PermissionModes, ", "))
 	}
 	switch s.HostRole {
 	case "", "specialist":

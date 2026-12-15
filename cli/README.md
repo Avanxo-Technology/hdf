@@ -149,7 +149,7 @@ what its agent needs in `hdf/agent/`, files it writes and commits (see
 
 | File | | |
 | --- | --- | --- |
-| `hdf/agent/Dockerfile` | required | the project's tools on top of hdf's base image; its last `FROM` is `${HDF_AGENT_BASE}` |
+| `hdf/agent/Dockerfile` | required | the project's tools on top of hdf's base image; its last `FROM` is `${HDF_AGENT_BASE}`, with `ARG HDF_AGENT_BASE` before the first `FROM` |
 | `hdf/agent/compose.yml` | optional | the project's services (database, cache, CMS) and, under `x-hdf-agent`, the agent's port, environment, volumes, the services it waits for, and a `prepare` command |
 | `hdf/agent/seed` | optional | an executable script that `hdf project seed` runs on this machine to load test data |
 
@@ -300,6 +300,7 @@ set). A change reaches the agent at its next start.
 
 ```
 hdf agent up [--role generator|evaluator|planner]   # or open the folder in a dev container
+hdf agent run --task TICKET [--role generator|evaluator] [--handoff]   # the agent works without a terminal
 hdf agent shell                                      # then: hdf-claude
 hdf agent status | down
 hdf agent base                                       # builds the base image, if this machine lacks it
@@ -316,6 +317,58 @@ hdf agent login                                      # isolation.agent_auth: ses
    firewall (to fetch the project's dependencies from hosts the agent cannot
    reach). A dependency the agent adds later needs another `hdf agent up`;
 5. starts the project's services and the agent, and waits for the firewall.
+
+`hdf agent run` starts the Generator (the default) or the Evaluator on one
+task, without a terminal, so the specialist's Claude session can start the
+agents. The specialist's session may not redirect output or write files, so
+hdf writes the session's log itself:
+
+1. Reads the task's HDF state from the tracker (the tracker's token in the
+   shell, as for `hdf task`). The Generator starts on `ready`; on rework it
+   starts on `executing` (attempt 2 or more), on `evaluating` after a failed
+   evaluation, on `internal_acceptance`, and on `blocked` when the task was
+   blocked while `executing`: its prompt says to check that the cause is
+   solved and to record the unblock itself (`hdf task move executing`; only
+   the Generator writes that note). The Evaluator starts on
+   `executing` (it moves the task to `evaluating`) or on `evaluating` without
+   a result. In another state hdf stops and says which state the task is in.
+2. Stops when a session that `hdf agent run` started still runs in the
+   container. When the container runs with another role, removes it. Then
+   brings the stack up as `hdf agent up --role` does, and checks
+   `HDF_AGENT_ROLE` and `/etc/hdf/role` in the container.
+3. With `isolation.agent_workspace: own_clone`, updates the agent's clone in
+   the container, with the agent's credentials: `git fetch`, then a
+   fast-forward of the base branch, which it checks out. The base branch is
+   `repository.branches.qa` when it names one branch (agent branches
+   integrate there, as `feature/*` into `development`); when qa is unset or
+   a pattern, the remote's default branch (`origin/HEAD`). A qa list of
+   several branches, or a qa branch that origin lacks, stops `run`. hdf says
+   which branch it used and where it came from. It stops when the clone has
+   uncommitted changes or commits on no remote branch (`.hdf/` does not
+   count). With `checkout` it leaves the developer's checkout as it is.
+4. Runs `hdf task use TICKET` in the container, then starts
+   `hdf-claude -p "<the role's prompt>"` as `agente` in `/workspace`, in the
+   background, with the permission mode of `isolation.agent_permission_mode`
+   (required by `run`; one of `acceptEdits`, `auto`, `bypassPermissions`,
+   `default`, `dontAsk`, `manual`, `plan`). The log goes to
+   `.hdf/runs/TICKET-ROLE-TIMESTAMP.log` in the developer's checkout
+   (`/workspace/.hdf/runs/` in the container), next to a `.status` file;
+   hdf prints its path and returns.
+5. With `--handoff`, or `workflow.handoff.generator_to_evaluator: automatic`
+   in the profile, it waits for the Generator to end (it checks every 15
+   seconds). When the Generator exits with code 0 and the task lets the
+   Evaluator start, hdf starts it the same way, in a new container with the
+   Evaluator's role. Otherwise it says which state the task is in and exits.
+   Ctrl-C stops the wait; the Generator goes on. In a Claude session, run a
+   handoff in the background: it lasts as long as the Generator.
+
+```yaml
+isolation:
+  agent_permission_mode: bypassPermissions   # the container is the sandbox
+workflow:
+  handoff:
+    generator_to_evaluator: automatic
+```
 
 `hdf agent login` runs `claude auth login` in a one-off agent container,
 behind the same firewall. The login stays in the stack's `claude` volume, so
@@ -377,7 +430,9 @@ telemetry:
 An adapter is a program named `hdf-tracker-<name>` that speaks
 `hdf-tracker/v1`: for each call `hdf` writes one JSON request to its stdin
 (`describe`, `whoami`, `tasks`, `find`, `notes`, `add_note`, `set_status`)
-and reads one JSON answer (`tracker/tracker.go`). `hdf` gives it only `PATH`,
+and reads one JSON answer (`tracker/tracker.go`). A task may carry a
+`description` (plain text): `hdf task show` prints it, and the prompts of
+`hdf agent run` tell the agents to read it there as data, never as rules. `hdf` gives it only `PATH`,
 `HOME`, the proxy and certificate variables, and the one token variable it
 names in `describe`. In Go, `tracker.Serve` does the protocol; an adapter
 implements `tracker.Tracker` and passes `trackertest.Contract`.

@@ -267,3 +267,35 @@ func TestPlanCountsClosedTasksOfLivePlans(t *testing.T) {
 		t.Fatalf("open %v closed %v", o, c)
 	}
 }
+
+func TestShowDescriptionAndBlockReason(t *testing.T) {
+	s, _, out := setup(t)
+	f := trackertest.NewFake(tracker.Task{ID: "121", Ticket: "ABC-15", Title: "Página de servicio", Status: "planned",
+		Description: "  Página de servicio de mantenimiento.\nCriterio: carga en menos de 2 s.  \n"})
+	f.Desc.Transitions = transitions
+	s.Tracker = f
+	ctx := context.Background()
+	for _, r := range []notes.Request{
+		{To: "planning", Fn: "specialist"},
+		{To: "ready", Fn: "specialist", HP: 3, Drive: "D2,R2,I2,V2,E2"},
+		{To: "executing", Fn: "generator"},
+		{To: "blocked", Fn: "generator", Reason: "missing_access"},
+	} {
+		if err := s.Move(ctx, "ABC-15", r, ""); err != nil {
+			t.Fatalf("move to %s: %v", r.To, err)
+		}
+	}
+	out.Reset()
+	if err := s.Show(ctx, "ABC-15"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Blocked (reason: missing_access); returns to executing when unblocked.",
+		"\nDescription (",
+		"):\nPágina de servicio de mantenimiento.\nCriterio: carga en menos de 2 s.\n",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q in:\n%s", want, out.String())
+		}
+	}
+}

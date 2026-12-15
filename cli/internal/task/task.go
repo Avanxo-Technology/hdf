@@ -215,7 +215,10 @@ func (s *Service) Show(ctx context.Context, ref string) error {
 	}
 	fmt.Fprintln(s.Out)
 	if l.State.State == notes.Blocked {
-		fmt.Fprintf(s.Out, "Blocked; returns to %s when unblocked.\n", l.State.BeforeBlocked)
+		fmt.Fprintf(s.Out, "Blocked (reason: %s); returns to %s when unblocked.\n", orDash(blockReason(l.State)), l.State.BeforeBlocked)
+	}
+	if d := strings.TrimSpace(l.Task.Description); d != "" {
+		fmt.Fprintf(s.Out, "\nDescription (%s):\n%s\n", s.trackerName(ctx), d)
 	}
 	if l.State.Previous != "" {
 		fmt.Fprintf(s.Out, "Replaces %s after a client rejection.\n", l.State.Previous)
@@ -243,6 +246,16 @@ func (s *Service) Show(ctx context.Context, ref string) error {
 		fmt.Fprintln(s.Out, "warning:", w)
 	}
 	return nil
+}
+
+// blockReason is the reason of the note that last blocked the task.
+func blockReason(t notes.Task) string {
+	for i := len(t.Events) - 1; i >= 0; i-- {
+		if t.Events[i].To == notes.Blocked {
+			return t.Events[i].Reason
+		}
+	}
+	return ""
 }
 
 // Move validates a transition, writes the internal note, then moves the

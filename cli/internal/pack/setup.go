@@ -25,7 +25,8 @@ import (
 const (
 	keyAPI       = "ANTHROPIC_API_KEY"
 	keyOAuth     = "CLAUDE_CODE_OAUTH_TOKEN"
-	claudeVolume = "claude" // compose volume with the agent's Claude login
+	keyQA        = "QA_BASIC_AUTH" // optional: user:password of a QA site behind basic auth
+	claudeVolume = "claude"        // compose volume with the agent's Claude login
 )
 
 // agentKeys are the agent's credentials in agent.env for an agent_auth value
@@ -216,6 +217,9 @@ func Check(dir string) error {
 	var empty []string
 	if forge.TokenEnv != "" && local.Values["HDF_FORGE_HOSTS"] != forgeHosts(forge) {
 		add(".devcontainer/.env: the agent's firewall has the forge hosts %q, the forge needs %q: run hdf project init", local.Values["HDF_FORGE_HOSTS"], forgeHosts(forge))
+	}
+	if setupOK && strings.TrimSpace(agent.Values[keyQA]) != "" && local.Values["HDF_QA_ORIGIN"] != setup.QAOrigin {
+		add(".devcontainer/.env: the agent's browser signs in to %q, the profile's QA is %q: run hdf project init", local.Values["HDF_QA_ORIGIN"], setup.QAOrigin)
 	}
 	for _, k := range requiredKeys(setup.AgentAuth, forge.TokenEnv, desc.TokenEnv) {
 		if strings.TrimSpace(agent.Values[k]) == "" {

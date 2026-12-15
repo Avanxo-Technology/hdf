@@ -41,6 +41,8 @@ services:
       HDF_TRACKER_HOSTS: ${HDF_TRACKER_HOSTS:-}
       # The forge's hosts (repository.forge).
       HDF_FORGE_HOSTS: ${HDF_FORGE_HOSTS:-}
+      # The only site the agent's browser sends QA_BASIC_AUTH to (environments.qa.url).
+      HDF_QA_ORIGIN: ${HDF_QA_ORIGIN:-}
     volumes:
       # The agent's own clone (isolation.agent_workspace: own_clone), or the
       # developer's checkout; hdf project init writes the path.

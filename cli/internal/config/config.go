@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -215,6 +216,10 @@ type Setup struct {
 	// stricter than the organization's.
 	MaintainerAllowed  bool
 	MaintainerMaxHours int
+	// QAOrigin is the origin (scheme://host[:port]) of environments.qa.url in
+	// the project profile, "" while it is not set. The agent's browser sends
+	// QA_BASIC_AUTH to this origin only.
+	QAOrigin string
 }
 
 type rawSetup struct {
@@ -234,7 +239,12 @@ type rawSetup struct {
 			MaxHours *int  `yaml:"max_hours"`
 		} `yaml:"maintainer"`
 	} `yaml:"isolation"`
-	Workflow rawTracker `yaml:"workflow"`
+	Workflow     rawTracker `yaml:"workflow"`
+	Environments struct {
+		QA struct {
+			URL string `yaml:"url"`
+		} `yaml:"qa"`
+	} `yaml:"environments"`
 }
 
 // rawRepo is the repository block of a profile.
@@ -320,6 +330,9 @@ func LoadSetup(projectDir string) (Setup, error) {
 	if s.QABranches, err = branches("repository.branches.qa", pr.Branches.QA, or.Branches.QA); err != nil {
 		return Setup{}, err
 	}
+	if s.QAOrigin, err = qaOrigin(proj.Environments.QA.URL); err != nil {
+		return Setup{}, err
+	}
 	switch s.AgentWorkspace {
 	case "":
 		s.AgentWorkspace = WorkspaceCheckout
@@ -343,6 +356,21 @@ func LoadSetup(projectDir string) (Setup, error) {
 		return Setup{}, fmt.Errorf("profile: isolation.host_role %q: the only role for the host is specialist", s.HostRole)
 	}
 	return s, nil
+}
+
+// qaOrigin is the origin of environments.qa.url. It must be https: the
+// agent's browser sends the QA password there.
+func qaOrigin(raw string) (string, error) {
+	if raw == "" || raw == "REQUIRED" {
+		return "", nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		// The value is not repeated: it could hold a password.
+		return "", errors.New("profile: environments.qa.url: use https://host, without a user or password")
+	}
+	// The browser compares origins without the default port.
+	return "https://" + strings.TrimSuffix(strings.ToLower(u.Host), ":443"), nil
 }
 
 // branches reads a branch list that the profile gives as one string or a

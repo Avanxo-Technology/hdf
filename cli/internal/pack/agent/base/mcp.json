@@ -2,7 +2,7 @@
   "mcpServers": {
     "playwright": {
       "command": "playwright-mcp",
-      "args": ["--headless", "--browser", "chromium", "--executable-path", "/usr/bin/chromium", "--no-sandbox", "--isolated", "--output-dir", "/workspace/.hdf/screenshots"]
+      "args": ["--config", "/etc/hdf/playwright.json", "--headless", "--browser", "chromium", "--executable-path", "/usr/bin/chromium", "--no-sandbox", "--isolated", "--output-dir", "/workspace/.hdf/screenshots"]
     }
   }
 }

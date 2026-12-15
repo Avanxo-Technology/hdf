@@ -111,6 +111,27 @@ echo "hdf-firewall: outbound traffic limited to the allowlist; DNS through dnsma
 printf '%s\n' "${HDF_AGENT_ROLE:-generator}" >/etc/hdf/role
 chmod 0644 /etc/hdf/role
 
+# The browser's settings (mcp.json reads them). With QA_BASIC_AUTH
+# (user:password, in agent.env) the browser signs in to HDF_QA_ORIGIN and to no
+# other site, so the Evaluator, which cannot run curl, can read a QA site
+# behind basic auth. jq reads the password from the environment: it is in no
+# command line and in no message.
+BROWSER=/etc/hdf/playwright.json
+echo '{}' >"$BROWSER"
+if [ -n "${QA_BASIC_AUTH:-}" ]; then
+  case "${HDF_QA_ORIGIN:-} $QA_BASIC_AUTH" in
+    https://*' '*:*)
+      jq -n '($ENV.QA_BASIC_AUTH | index(":")) as $i
+        | {browser: {contextOptions: {httpCredentials: {
+            username: $ENV.QA_BASIC_AUTH[:$i],
+            password: $ENV.QA_BASIC_AUTH[$i + 1:],
+            origin: $ENV.HDF_QA_ORIGIN}}}}' >"$BROWSER"
+      echo "hdf-browser: signs in to $HDF_QA_ORIGIN" ;;
+    *) echo "hdf-browser: QA_BASIC_AUTH is not used: it must be user:password, and hdf/profile.yml must set environments.qa.url" >&2 ;;
+  esac
+fi
+chmod 0644 "$BROWSER"
+
 # setpriv keeps root's environment: git and gh would read /root.
 export HOME=/home/agente USER=agente LOGNAME=agente
 exec setpriv --reuid=agente --regid=agente --init-groups --inh-caps=-all --bounding-set=-all -- "$@"

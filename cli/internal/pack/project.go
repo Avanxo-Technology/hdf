@@ -246,6 +246,7 @@ func (g *Project) Init(ctx context.Context, o InitOptions) error {
 	local.Set("HDF_ADAPTERS", adapters)
 	local.Set("HDF_TRACKER_HOSTS", trackerHosts(desc))
 	local.Set("HDF_FORGE_HOSTS", forgeHosts(forge))
+	local.Set("HDF_QA_ORIGIN", setup.QAOrigin)
 	local.Set("HDF_WORKSPACE", ws)
 	if err := local.Write(filepath.Join(dir, ".devcontainer", ".env")); err != nil {
 		return err

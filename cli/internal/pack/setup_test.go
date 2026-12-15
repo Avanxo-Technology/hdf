@@ -230,6 +230,34 @@ func TestCheckFollowsTheTrackerAdapter(t *testing.T) {
 	}
 }
 
+func TestCheckFollowsTheQAOrigin(t *testing.T) {
+	g, _, _ := setup(t)
+	dir := profiledProject(t, orgProfile, projectProfile+"environments: { qa: { url: https://qa.example.test/ } }\n")
+	if err := initUntilCheck(context.Background(), g, InitOptions{Dir: dir, MoveEnv: true}); err != nil {
+		t.Fatal(err)
+	}
+	fillKeys(t)
+	env := filepath.Join(dir, ".devcontainer", ".env")
+	local := read(t, env)
+	if !strings.Contains(local, "HDF_QA_ORIGIN=https://qa.example.test\n") {
+		t.Fatalf(".env:\n%s", local)
+	}
+
+	// A .env from before the profile named this site. It matters only to a
+	// project that has the QA password.
+	stale := strings.Replace(local, "https://qa.example.test", "https://old.example.test", 1)
+	if err := os.WriteFile(env, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(dir); err != nil {
+		t.Fatalf("without the password: %v", err)
+	}
+	setKeys(t, "site-a", map[string]string{keyQA: "user:hunter2"})
+	if p := notReady(t, Check(dir)); len(p) != 1 || !strings.Contains(p[0], "https://qa.example.test") || strings.Contains(p[0], "hunter2") {
+		t.Fatalf("problems %q", p)
+	}
+}
+
 func TestHostRoleNeedsOwnClone(t *testing.T) {
 	g, _, _ := setup(t)
 	org := strings.Replace(orgProfile, "agent_workspace: own_clone", "agent_workspace: checkout", 1)

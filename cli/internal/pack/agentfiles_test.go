@@ -42,7 +42,7 @@ func TestReadAgentSpec(t *testing.T) {
 		t.Fatalf("no compose: %+v %v", spec, err)
 	}
 	// A multi-stage Dockerfile whose last stage is the base.
-	if _, err := ReadAgentSpec(agentFiles(t, "FROM golang:1.26 AS tools\nRUN go install x@latest\nARG HDF_AGENT_BASE\nfrom $HDF_AGENT_BASE\nCOPY --from=tools /go/bin/x /usr/local/bin/\n", "")); err != nil {
+	if _, err := ReadAgentSpec(agentFiles(t, "ARG HDF_AGENT_BASE\nFROM golang:1.26 AS tools\nRUN go install x@latest\nfrom $HDF_AGENT_BASE\nCOPY --from=tools /go/bin/x /usr/local/bin/\n", "")); err != nil {
 		t.Fatalf("multi-stage: %v", err)
 	}
 }
@@ -53,6 +53,8 @@ func TestReadAgentSpecRefuses(t *testing.T) {
 		{"no Dockerfile", "", "", "hdf/agent/Dockerfile is missing"},
 		{"another base image", "FROM ubuntu:24.04\n", "", "the last FROM must be ${HDF_AGENT_BASE}"},
 		{"base, then another image", baseDockerfile + "FROM debian\n", "", "the last FROM must be ${HDF_AGENT_BASE}"},
+		{"ARG after the first FROM", "FROM golang:1.26 AS tools\nARG HDF_AGENT_BASE\nFROM ${HDF_AGENT_BASE}\n", "", "put `ARG HDF_AGENT_BASE` before the first FROM"},
+		{"no ARG", "FROM ${HDF_AGENT_BASE}\n", "", "put `ARG HDF_AGENT_BASE` before the first FROM"},
 		{"the agent service", baseDockerfile, "services: { agent: { image: x } }\n", "the service agent is hdf's"},
 		{"a variable hdf sets", baseDockerfile, "x-hdf-agent: { environment: { HDF_AGENT_ROLE: specialist } }\n", "HDF_AGENT_ROLE is set by hdf"},
 		{"an Anthropic key", baseDockerfile, "x-hdf-agent: { environment: { ANTHROPIC_API_KEY: k } }\n", "ANTHROPIC_API_KEY is set by hdf"},

@@ -151,8 +151,11 @@ func ReadAgentSpec(dir string) (AgentSpec, error) {
 }
 
 // checkAgentDockerfile checks that hdf/agent/Dockerfile builds on hdf's base
-// image: its last FROM (the image the agent runs) is ${HDF_AGENT_BASE}.
-// Earlier stages may build tools from any image.
+// image: its last FROM (the image the agent runs) is ${HDF_AGENT_BASE}, and
+// `ARG HDF_AGENT_BASE` comes before the first FROM. An ARG after a FROM
+// belongs to that stage only, so a later FROM reads it empty and the build
+// fails with "base name should not be blank". Earlier stages may build tools
+// from any image.
 func checkAgentDockerfile(dir string) error {
 	f, err := os.Open(filepath.Join(dir, agentDockerfile))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -163,11 +166,20 @@ func checkAgentDockerfile(dir string) error {
 	}
 	defer f.Close()
 	last := ""
+	froms, globalArg := 0, false
 	s := bufio.NewScanner(f)
 	for s.Scan() {
 		line := strings.TrimSpace(s.Text())
-		if f := strings.Fields(line); len(f) > 0 && strings.EqualFold(f[0], "FROM") {
+		f := strings.Fields(line)
+		if len(f) == 0 {
+			continue
+		}
+		switch {
+		case strings.EqualFold(f[0], "FROM"):
+			froms++
 			last = line
+		case strings.EqualFold(f[0], "ARG") && froms == 0 && len(f) > 1 && argName(f[1]) == "HDF_AGENT_BASE":
+			globalArg = true
 		}
 	}
 	if err := s.Err(); err != nil {
@@ -178,6 +190,14 @@ func checkAgentDockerfile(dir string) error {
 		return fmt.Errorf("%s has no FROM ${HDF_AGENT_BASE}", agentDockerfile)
 	case !fromBaseRE.MatchString(last):
 		return fmt.Errorf("%s: the last FROM must be ${HDF_AGENT_BASE} (hdf's base image with the firewall), not %q", agentDockerfile, last)
+	case !globalArg:
+		return fmt.Errorf("%s: put `ARG HDF_AGENT_BASE` before the first FROM; an ARG after a FROM belongs to that stage, and the build fails with \"base name should not be blank\" (docs/agent-files.md)", agentDockerfile)
 	}
 	return nil
+}
+
+// argName is the name in an ARG instruction: NAME or NAME=default.
+func argName(s string) string {
+	n, _, _ := strings.Cut(s, "=")
+	return n
 }

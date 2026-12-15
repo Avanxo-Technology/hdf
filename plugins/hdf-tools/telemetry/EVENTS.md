@@ -38,6 +38,7 @@ is reported and not used.
 | `reason` | on `block`, `rejection`, re-estimation, `cancellation` | `blocker_reason` | short code, e.g. `missing_access`, `criteria_failed`, `scope_change` |
 | `evidence` | optional | `evidence_ref` | PR URL, CI run URL or commit |
 | `prev` | on the first note of a task that replaces a rejected one | `previous_task_id` | the old ticket, e.g. `ABC-15` |
+| `internal` | optional, only on the specialist's note that enters `ready` | `internal_task` | `true`: an internal task with no client (below) |
 | `content` | on release events (below) | `content_id` | commit SHA of the exact evaluated and approved version |
 | `approval` | on `approval` | `approval_ref` | link to the approval in the protected control |
 | `approver` | optional, on `approval` | `approver_role` | `specialist` or `substitute` |
@@ -54,7 +55,9 @@ hdf task verdict --result pass|fail --evidence <PR or CI URL> --note "<each crit
 ```
 
 The note is `event=attempt from=evaluating to=evaluating fn=evaluator`, with the
-current attempt. The core schema has no field for the result, so it goes on
+current attempt. Its text (`--note`) is the findings: `hdf task show` prints it
+under the result, so the Generator reads what to fix on rework.
+`hdf task notes TICKET` prints every HDF note of a task with its text. The core schema has no field for the result, so it goes on
 the first text line: `result: pass` or `result: fail`. A note without that
 line does not parse. Only the evaluator agent can run the command (the role
 comes from the container), and only in `evaluating`. After a `pass` the
@@ -82,8 +85,8 @@ Fields that come from elsewhere:
 | `awaiting_review` | `evaluator`, only after a `pass` |
 | `internal_acceptance` | specialist, when the review starts |
 | `delivery` | specialist, at the internal approval (the HP are debited) |
-| `verdict` | specialist, with the client's answer |
-| `closure` | specialist |
+| `verdict` | specialist, with the client's answer (never for an internal task) |
+| `closure` | specialist (from `delivery` only for an internal task) |
 | `blocked` | whoever finds the blocker |
 | `cancelled` | specialist |
 
@@ -123,7 +126,7 @@ both totals:
 | Kind | States |
 | --- | --- |
 | Work | `planning`, `executing`, `evaluating`, `internal_acceptance` |
-| Waiting (and for whom) | `backlog`, `ready`, `awaiting_review` (specialist), `delivery` (client), `blocked` (unblock) |
+| Waiting (and for whom) | `backlog`, `ready`, `awaiting_review` (specialist), `delivery` (client; the specialist for an internal task), `blocked` (unblock) |
 | Neither | `verdict`, `closure` (records of the client's answer and the end) |
 
 Waiting time is flow time, not effort on the task.
@@ -139,6 +142,17 @@ backlog -> planning -> ready -> executing -> evaluating -> awaiting_review -> in
 
 any state except closure/cancelled -> blocked -> the state it came from
 any state except closure          -> cancelled
+```
+
+An internal task has no client: internal development, for example cleaning
+data or HDF infrastructure. The specialist marks it when it becomes ready:
+`hdf task move --fn specialist --hp 2 --drive D1,R2,I1,V1,E1 --internal
+ABC-15 ready`. It goes from `delivery` to `closure`; `verdict` is refused, and
+a client task cannot skip `verdict`. `hdf task show` and `hdf watch` say so,
+and the task does not count in client acceptance metrics.
+
+```
+... -> internal_acceptance -> delivery -> closure      (internal task)
 ```
 
 A rejection in the client's verdict does not return the task to `executing`
@@ -158,7 +172,7 @@ read.
 | `internal_acceptance -> delivery` | `internal_acceptance` |
 | `verdict -> closure` | `verdict` |
 | `* -> cancelled` | `cancellation` |
-| `* -> closure` (other than from `verdict`) | `end` |
+| `* -> closure` (other than from `verdict`; `delivery -> closure` of an internal task) | `end` |
 | any other valid transition | `state_change` |
 
 ## Flow events (rule 26)

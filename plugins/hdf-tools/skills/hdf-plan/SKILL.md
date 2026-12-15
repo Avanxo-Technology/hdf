@@ -43,6 +43,7 @@ Planning order (guia-planeacion-finops, "Estimate a deliverable with DRIVE"): th
 9. **Move to ready.** A task is ready only with scope, criteria, estimate, permissions, dependencies and the client's agreement (rule 23). If the client has not agreed, do not move it. Show the exact command and run it only after the specialist confirms:
    `hdf task move --fn specialist --drive D?,R?,I?,V?,E? --hp N --note "<criteria in one line>; first rating D?,R?,I?,V?,E? S=?.??" TICKET ready`
    `--drive` holds the final rating. Add the second rating to the note when there is one.
+   Ask whether the task has a client. An internal task (internal development with no client, e.g. cleaning data or fixing HDF infrastructure) has no client agreement to wait for and no client verdict: with the specialist's confirmation, add `--internal`. It then goes from delivery to closure. Do not add it to a task a client asked for or will receive.
 10. **Report.** Run `hdf task show TICKET` and show the HDF state, the HP and the tracker status.
 
 ## Limits

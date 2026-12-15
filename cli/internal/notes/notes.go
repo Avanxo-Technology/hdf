@@ -65,8 +65,8 @@ var flow = map[string][]string{
 	Evaluating:         {Executing, AwaitingReview},
 	AwaitingReview:     {InternalAcceptance},
 	InternalAcceptance: {Executing, Delivery},
-	Delivery:           {Verdict},
-	Verdict:            {Closure}, // a client rejection opens a new task (rule 24)
+	Delivery:           {Verdict, Closure}, // closure only for an internal task
+	Verdict:            {Closure},          // a client rejection opens a new task (rule 24)
 }
 
 // writers says which agent functions may write the note that enters a state.
@@ -112,6 +112,13 @@ type Event struct {
 	Irreversible string // "true" or "false"; empty when not given
 	Signal       string
 	Target       string
+	// Internal marks, on the note that enters ready, a task with no client:
+	// internal development. It goes from delivery to closure, without a
+	// client verdict. Only the specialist sets it.
+	Internal bool
+	// Text is what the note says for people, after the marker line (and after
+	// the result line of an attempt): e.g. the Evaluator's findings.
+	Text string
 
 	// Filled from the tracker note, not from its text.
 	NoteID     string
@@ -136,6 +143,9 @@ func Format(e Event, text string) (string, error) {
 	)
 	if e.HP > 0 {
 		pairs = append(pairs, [2]string{"hp", strconv.Itoa(e.HP)})
+	}
+	if e.Internal {
+		pairs = append(pairs, [2]string{"internal", "true"})
 	}
 	for _, p := range [][2]string{{"drive", e.Drive}, {"reason", e.Reason}, {"evidence", e.Evidence},
 		{"prev", e.Previous}, {"content", e.Content}, {"approval", e.Approval}, {"approver", e.Approver},
@@ -230,6 +240,11 @@ func Parse(body string) (e Event, ok bool, err error) {
 			e.Signal = v
 		case "target":
 			e.Target = v
+		case "internal":
+			if v != "true" {
+				return e, true, fmt.Errorf("bad internal %q (only internal=true is written)", v)
+			}
+			e.Internal = true
 		default:
 			return e, true, fmt.Errorf("unknown key %s", k)
 		}
@@ -254,6 +269,11 @@ func Parse(body string) (e Event, ok bool, err error) {
 		}
 		e.Result = strings.TrimSpace(r)
 	}
+	_, rest, _ := strings.Cut(strings.TrimSpace(body), "\n")
+	if e.Type == Attempt {
+		_, rest, _ = strings.Cut(strings.TrimSpace(rest), "\n")
+	}
+	e.Text = strings.TrimSpace(rest)
 	return e, true, nil
 }
 
@@ -296,6 +316,9 @@ type Task struct {
 	Releases []Event
 	// Previous is the task this one replaced after a client rejection.
 	Previous string
+	// Internal is true when the specialist marked the task internal as it
+	// entered ready: it has no client verdict.
+	Internal bool
 }
 
 // Replay applies the notes in time order. A note that does not follow the
@@ -349,6 +372,9 @@ func (t *Task) check(e Event) error {
 	if e.Previous != "" && e.Type != "start" {
 		return fmt.Errorf("prev goes only on the first note of a task")
 	}
+	if err := checkInternal(e.Internal, e.To, e.Fn); err != nil {
+		return err
+	}
 	if want := t.nextAttempt(e.From, e.To); e.Attempt != want {
 		return fmt.Errorf("attempt=%d, expected %d", e.Attempt, want)
 	}
@@ -369,6 +395,9 @@ func (t *Task) apply(e Event) {
 	}
 	if e.Previous != "" {
 		t.Previous = e.Previous
+	}
+	if e.To == Ready {
+		t.Internal = e.Internal
 	}
 	t.Events = append(t.Events, e)
 }
@@ -401,6 +430,10 @@ func (t *Task) allowed(to string) error {
 			return fmt.Errorf("a blocked task returns to %s, not %s", t.BeforeBlocked, to)
 		}
 		return nil
+	case from == Delivery && to == Verdict && t.Internal:
+		return fmt.Errorf("an internal task has no client verdict: from delivery it goes to closure")
+	case from == Delivery && to == Closure && !t.Internal:
+		return fmt.Errorf("a client task gets the client's verdict first: move it to verdict (a task is internal only when the specialist marks it at ready with --internal)")
 	case from == Evaluating && to == AwaitingReview && t.Result != "pass":
 		return fmt.Errorf("a task waits for review only after a passing evaluation (hdf task verdict --result pass)")
 	case contains(flow[from], to):
@@ -431,6 +464,23 @@ type Request struct {
 	// Previous is the task a client rejection replaced; only on a task's
 	// first note.
 	Previous string
+	// Internal marks a task with no client, on the move to ready.
+	Internal bool
+}
+
+// checkInternal: internal=true goes only on the specialist's note that
+// enters ready.
+func checkInternal(internal bool, to, fn string) error {
+	if !internal {
+		return nil
+	}
+	if to != Ready {
+		return fmt.Errorf("internal goes only on the note that enters ready (the task is planned as internal)")
+	}
+	if fn != "specialist" {
+		return fmt.Errorf("only the specialist marks a task internal, not %s", fn)
+	}
+	return nil
 }
 
 // Next validates a request against the task and builds the event to write.
@@ -477,6 +527,9 @@ func (t *Task) Next(r Request, requireHP bool) (Event, error) {
 	if r.Previous != "" && t.State != "" {
 		return Event{}, fmt.Errorf("--prev goes only on the first note of a task")
 	}
+	if err := checkInternal(r.Internal, r.To, r.Fn); err != nil {
+		return Event{}, err
+	}
 	if hp == t.HP {
 		hp = 0 // only record HP when they are set or change
 	}
@@ -491,6 +544,7 @@ func (t *Task) Next(r Request, requireHP bool) (Event, error) {
 		Reason:   r.Reason,
 		Evidence: r.Evidence,
 		Previous: r.Previous,
+		Internal: r.Internal,
 	}
 	e.Rework = e.Type == "rejection"
 	return e, nil

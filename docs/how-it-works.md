@@ -84,15 +84,19 @@ the state.
    TICKET`): description, criteria, DRIVE ratings and HP. `hdf task move
    --fn specialist ... TICKET ready` writes the note and moves the tracker
    status.
-2. `hdf agent up --task TICKET` starts the generator's container. Its hooks
+2. `hdf agent run --task TICKET --handoff` starts the generator's container
+   and a headless session in it, with its log in `.hdf/runs/`. Its hooks
    brief Claude on the task and block every tool until a task is chosen.
-3. The generator works on a branch of its own clone and moves the task to
-   `executing`, then `evaluating`.
-4. The evaluator, in its own container and context, checks the work and
-   records `hdf task verdict --result pass|fail`. A pass moves the task to
-   `awaiting_review`.
+3. The generator works on a branch of its own clone, moves the task to
+   `executing`, opens the pull request and leaves the task in `executing`.
+4. The handoff starts the evaluator, in its own container and context. It
+   moves the task to `evaluating`, checks the work and records `hdf task
+   verdict --result pass|fail` with its findings. A pass moves the task to
+   `awaiting_review`; on a fail the next run of the generator reads the
+   findings in `hdf task show` and reworks.
 5. The specialist reviews it and moves it through `internal_acceptance`,
-   `delivery`, `verdict` and `closure`.
+   `delivery`, `verdict` and `closure`. An internal task (marked `--internal`
+   at ready) goes from `delivery` to `closure`, with no client verdict.
 
 Each note carries who wrote it. `hdf task move --fn specialist` refuses a bot
 token: only a person writes as the specialist. In a container, `--fn` must

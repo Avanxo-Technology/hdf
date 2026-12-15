@@ -396,10 +396,14 @@ renaming the project (a new stack) needs a new login.
 hdf task list
 hdf task use ABC-15                 # choose the task; warns when it has no HP
 hdf task move ready --fn specialist --hp 5 --drive D3,R2,I2,V4,E3
+hdf task move --fn specialist --hp 2 --drive D1,R2,I1,V1,E1 --internal ABC-15 ready
+                                    # an internal task: no client, delivery goes to closure
 hdf task move executing             # in the container, --fn comes from HDF_AGENT_ROLE
                                     # outside it, only --fn specialist: the agents run in the container
 hdf task move --fn specialist --prev ABC-15 ABC-31 planning   # new task after a client rejection
-hdf task show ABC-15                # state, HP, time in each state (America/Bogota)
+hdf task show ABC-15                # state, HP, time in each state (America/Bogota),
+                                    # the latest evaluation and its findings
+hdf task notes ABC-15               # every HDF note: DRIVE, reasons, evidence, findings
 hdf task guard                      # exit 2 when no task is chosen (PreToolUse hook)
 ```
 
@@ -414,6 +418,36 @@ In the agent container `move` writes only as the container's role, which the
 entrypoint records in `/etc/hdf/role` (root-owned): emptying `HDF_AGENT_ROLE`
 does not let a generator write the evaluator's notes. Needs the tracker's
 token in the environment.
+
+`--internal` goes only on the specialist's move to `ready`: the task has no
+client. It goes from `delivery` to `closure`; `verdict` is refused, and a
+client task cannot skip `verdict`.
+
+## Maintainer role
+
+A person who fixes HDF infrastructure (criteria, tests, `hdf/`, CI,
+`.devcontainer/`, `CODEOWNERS`, root `*.md`) from the specialist's session
+uses the recorded exception to rule 19, in their own terminal, never from a
+Claude session (the guard denies `hdf role use` there):
+
+```
+hdf role use maintainer --reason "fix the CI workflow" [--for 2h]
+hdf role show                       # the active role and the time left
+hdf role clear                      # back to the host role
+```
+
+- The organization allows it with `isolation.maintainer.allowed: true` and
+  caps it with `isolation.maintainer.max_hours`; `--for` defaults to that cap.
+- `use` writes `~/.config/hdf/roles/<meta.name>.json` (mode 0600, this
+  checkout's path): outside the project and outside every folder the agent
+  container mounts. The core guard reads it on every call and, until it
+  expires, lets the session write HDF paths, commit, push to work branches
+  and open pull requests; never application code. The integration still needs
+  another specialist's approval (rule 8).
+- Each `use` and `clear` adds a line to `.hdf/role-log.tsv` (event, time,
+  expiry, person, reason) and an internal note on the chosen task.
+- `hdf watch` shows the role and its time left. It never runs in the agent
+  container.
 
 ## Trackers
 

@@ -209,6 +209,12 @@ type Setup struct {
 	// AgentName and AgentEmail sign the agent's commits
 	// (repository.agent_author.name and .email).
 	AgentName, AgentEmail string
+	// MaintainerAllowed and MaintainerMaxHours are isolation.maintainer:
+	// whether a person may switch on the maintainer role (`hdf role use`) and
+	// for how long at most. A project value wins; check-profile keeps it
+	// stricter than the organization's.
+	MaintainerAllowed  bool
+	MaintainerMaxHours int
 }
 
 type rawSetup struct {
@@ -223,6 +229,10 @@ type rawSetup struct {
 		AgentWorkspace string `yaml:"agent_workspace"`
 		AgentAuth      string `yaml:"agent_auth"`
 		PermissionMode string `yaml:"agent_permission_mode"`
+		Maintainer     struct {
+			Allowed  *bool `yaml:"allowed"`
+			MaxHours *int  `yaml:"max_hours"`
+		} `yaml:"maintainer"`
 	} `yaml:"isolation"`
 	Workflow rawTracker `yaml:"workflow"`
 }
@@ -295,6 +305,13 @@ func LoadSetup(projectDir string) (Setup, error) {
 		TrackerConfig:       trackerConfig(org.Workflow, proj.Workflow),
 		AgentName:           firstStr(pr.AgentAuthor.Name, or.AgentAuthor.Name, "HDF Agent"),
 		AgentEmail:          firstStr(pr.AgentAuthor.Email, or.AgentAuthor.Email),
+		MaintainerAllowed:   firstBool(proj.Isolation.Maintainer.Allowed, org.Isolation.Maintainer.Allowed),
+	}
+	for _, h := range []*int{proj.Isolation.Maintainer.MaxHours, org.Isolation.Maintainer.MaxHours} {
+		if h != nil {
+			s.MaintainerMaxHours = *h
+			break
+		}
 	}
 	var err error
 	if s.WorkBranches, err = branches("repository.branches.work", pr.Branches.Work, or.Branches.Work); err != nil {

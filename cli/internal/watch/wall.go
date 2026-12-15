@@ -50,7 +50,7 @@ func Alerts(ts []Task, act map[string]Activity, now time.Time, wip, limit int) [
 			out = append(out, Alert{levelBad, fmt.Sprintf("%s blocked %s: %s", t.Ticket, Dur(d), orText(t.Reason, "no reason given"))})
 		case Waiting(t, act[t.Ticket]) == "AGENT STOPPED":
 			out = append(out, Alert{levelWarn, t.Ticket + " agent stopped in executing"})
-		case (t.State == notes.Delivery || t.State == notes.Verdict) && d > waitClient:
+		case (t.State == notes.Delivery || t.State == notes.Verdict) && !t.Internal && d > waitClient:
 			out = append(out, Alert{levelWarn, fmt.Sprintf("%s waits for the client %s", t.Ticket, Dur(d))})
 		case t.State == notes.AwaitingReview && d > waitReady:
 			out = append(out, Alert{levelWarn, fmt.Sprintf("%s waits for review %s", t.Ticket, Dur(d))})

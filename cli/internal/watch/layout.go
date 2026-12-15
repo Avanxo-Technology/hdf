@@ -171,7 +171,13 @@ func (m *Model) header(w int, compact bool) string {
 			}
 		}
 	}
-	left := th.Title.Render("hdf watch") + th.Dim.Render(" · "+m.o.Project) + tabs
+	left := th.Title.Render("hdf watch") + th.Dim.Render(" · "+m.o.Project)
+	if m.o.Role != nil {
+		if r := m.o.Role(); r != "" {
+			left += th.Warn.Render(" · " + r)
+		}
+	}
+	left += tabs
 	return pad(left, right, w)
 }
 

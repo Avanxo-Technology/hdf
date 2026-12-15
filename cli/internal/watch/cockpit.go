@@ -140,6 +140,9 @@ func NextStep(t Task) string {
 	case notes.InternalAcceptance:
 		return "Specialist reviews before delivery"
 	case notes.Delivery:
+		if t.Internal {
+			return "Specialist closes the task (internal: no client verdict)"
+		}
 		return "Specialist delivers to the client"
 	case notes.Verdict:
 		return "Client gives the verdict"

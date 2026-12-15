@@ -398,3 +398,67 @@ func TestReleaseEvents(t *testing.T) {
 		t.Fatal("an unknown approver must not parse")
 	}
 }
+
+func TestInternalTask(t *testing.T) {
+	t0 := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	at := func(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
+	var task Task
+	write(t, &task, Request{To: Planning, Fn: "specialist"}, at(0))
+	if _, err := task.Next(Request{To: Ready, Fn: "planner", HP: 2, Drive: "D1,R2,I1,V1,E1", Internal: true}, true); err == nil {
+		t.Fatal("only the specialist marks a task internal")
+	}
+	r := write(t, &task, Request{To: Ready, Fn: "specialist", HP: 2, Drive: "D1,R2,I1,V1,E1", Internal: true}, at(1))
+	if !r.Internal || !task.Internal {
+		t.Fatalf("internal at ready: %+v %v", r, task.Internal)
+	}
+	if _, err := task.Next(Request{To: Executing, Fn: "generator", Internal: true}, true); err == nil {
+		t.Fatal("internal goes only on the note that enters ready")
+	}
+	write(t, &task, Request{To: Executing, Fn: "generator"}, at(2))
+	write(t, &task, Request{To: Evaluating, Fn: "evaluator"}, at(3))
+	v, _ := task.Verdict("pass", "https://github.com/o/r/pull/1")
+	v.At, v.AuthorKind = at(4), "bot"
+	task = Replay(append(history(&task), v))
+	write(t, &task, Request{To: AwaitingReview, Fn: "evaluator"}, at(5))
+	write(t, &task, Request{To: InternalAcceptance, Fn: "specialist"}, at(6))
+	write(t, &task, Request{To: Delivery, Fn: "specialist"}, at(7))
+	if _, err := task.Next(Request{To: Verdict, Fn: "specialist"}, true); err == nil {
+		t.Fatal("an internal task has no client verdict")
+	}
+	e := write(t, &task, Request{To: Closure, Fn: "specialist"}, at(8))
+	if e.Type != "end" || task.State != Closure {
+		t.Fatalf("internal closure: %+v %s", e, task.State)
+	}
+
+	client := Replay(toVerdict()[:len(toVerdict())-1]) // in delivery
+	if client.State != Delivery || client.Internal {
+		t.Fatalf("setup: %s %v", client.State, client.Internal)
+	}
+	if _, err := client.Next(Request{To: Closure, Fn: "specialist"}, true); err == nil {
+		t.Fatal("a client task gets the client's verdict before closure")
+	}
+	forged := Event{NoteID: "x", Type: "end", From: Delivery, To: Closure, Fn: "specialist", AuthorKind: "human", Attempt: 1, At: time.Unix(20, 0)}
+	if r := Replay(append(toVerdict()[:len(toVerdict())-1], forged)); r.State != Delivery || len(r.Invalid) != 1 {
+		t.Fatalf("a delivery -> closure note on a client task must not replay: %s %v", r.State, r.Invalid)
+	}
+}
+
+func TestNoteText(t *testing.T) {
+	e := Event{Type: "state_change", From: Planning, To: Ready, Fn: "specialist", Attempt: 1, HP: 2, Drive: "D1,R2,I1,V1,E1", Internal: true}
+	body, err := Format(e, "Internal task.\nNo client.")
+	if err != nil || !strings.Contains(body, " internal=true") {
+		t.Fatalf("format: %q %v", body, err)
+	}
+	got, _, err := Parse(body)
+	if err != nil || !got.Internal || got.Text != "Internal task.\nNo client." {
+		t.Fatalf("parse: %+v %v", got, err)
+	}
+	a := Event{Type: Attempt, From: Evaluating, To: Evaluating, Fn: "evaluator", Attempt: 1, Result: "fail", Evidence: "https://github.com/o/r/pull/1"}
+	body, _ = Format(a, "Criterion 1 fails: two rows for /contacto.")
+	if got, _, err := Parse(body); err != nil || got.Text != "Criterion 1 fails: two rows for /contacto." {
+		t.Fatalf("attempt text: %q %v", got.Text, err)
+	}
+	if _, _, err := Parse("hdf:v1 event=state_change from=planning to=ready fn=specialist attempt=1 rework=false internal=false"); err == nil {
+		t.Fatal("internal=false is not written")
+	}
+}

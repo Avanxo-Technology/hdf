@@ -24,6 +24,7 @@ import (
 	"github.com/Avanxo-Technology/hdf/cli/internal/notes"
 	"github.com/Avanxo-Technology/hdf/cli/internal/org"
 	"github.com/Avanxo-Technology/hdf/cli/internal/pack"
+	"github.com/Avanxo-Technology/hdf/cli/internal/role"
 	"github.com/Avanxo-Technology/hdf/cli/internal/sys"
 	"github.com/Avanxo-Technology/hdf/cli/internal/task"
 	"github.com/Avanxo-Technology/hdf/cli/internal/watch"
@@ -57,11 +58,18 @@ const usage = `hdf: agent environments and task telemetry for HDF projects
   hdf agent base                     build hdf's base image of the agent (up and the dev container run it)
   hdf agent login                    sign the agent's Claude Code in to a Claude subscription (agent_auth: session)
 
+  hdf role use maintainer --reason TEXT [--for 2h]
+                                     host only, in your own terminal: switch Claude sessions in
+                                     this checkout to the maintainer role (HDF infrastructure only,
+                                     exception to rule 19) until it expires; needs isolation.maintainer
+  hdf role show | clear              the active role and time left; back to the host role
   hdf task list                      open tasks of the project, with their HDF state
   hdf task show  TICKET              state, HP and time in each state (America/Bogota)
+  hdf task notes TICKET              every HDF note of the task: DRIVE, reasons, evidence, findings
   hdf task use   TICKET              choose the task to work on
   hdf task current | clear           show or forget the chosen task
   hdf task move  [TICKET] STATE      record a transition (internal note) and move the tracker
+                                     --internal with ready: a task with no client (no verdict)
   hdf task verdict [TICKET]          evaluator only: record pass or fail; pass moves to awaiting_review
   hdf task check TICKET              report notes that were not used
   hdf task guard                     exit 2 when no task is chosen (for hooks)
@@ -111,6 +119,8 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) (int, error)
 		return runTask(ctx, args[1:], out, errOut)
 	case "watch":
 		return code(runWatch(ctx, args[1:], out))
+	case "role":
+		return code(runRole(ctx, args[1:], out))
 	}
 	fmt.Fprint(errOut, usage)
 	return 2, fmt.Errorf("unknown command %q", args[0])
@@ -503,7 +513,7 @@ func (s *composeStack) Up(ctx context.Context, role string) error {
 
 func runTask(ctx context.Context, args []string, out, errOut io.Writer) (int, error) {
 	if len(args) == 0 {
-		return 2, errors.New("usage: hdf task list|show|use|current|clear|move|verdict|check|guard")
+		return 2, errors.New("usage: hdf task list|show|notes|use|current|clear|move|verdict|check|guard")
 	}
 	fs := flag.NewFlagSet("hdf task "+args[0], flag.ContinueOnError)
 	fs.SetOutput(out)
@@ -519,6 +529,7 @@ func runTask(ctx context.Context, args []string, out, errOut io.Writer) (int, er
 		fs.StringVar(&r.Evidence, "evidence", "", "PR, CI run or commit URL")
 		fs.StringVar(&r.Previous, "prev", "", "ticket of the task a client rejection replaced (first note only)")
 		fs.StringVar(&note, "note", "", "text for people, after the marker line")
+		fs.BoolVar(&r.Internal, "internal", false, "with ready, by the specialist: an internal task with no client verdict (delivery goes to closure)")
 	}
 	if args[0] == "verdict" {
 		fs.StringVar(&result, "result", "", "evaluation result: pass or fail")
@@ -552,13 +563,15 @@ func runTask(ctx context.Context, args []string, out, errOut io.Writer) (int, er
 	switch args[0] {
 	case "list":
 		return code(s.List(ctx))
-	case "show", "use", "check":
+	case "show", "notes", "use", "check":
 		if err := need(1, "TICKET"); err != nil {
 			return 2, err
 		}
 		switch args[0] {
 		case "show":
 			return code(s.Show(ctx, pos[0]))
+		case "notes":
+			return code(s.Notes(ctx, pos[0]))
 		case "use":
 			return code(s.Use(ctx, pos[0]))
 		}
@@ -660,6 +673,7 @@ func runWatch(ctx context.Context, args []string, out io.Writer) error {
 		Anim:    !*noAnim && os.Getenv("HDF_NO_ANIM") == "",
 		Color:   os.Getenv("NO_COLOR") == "",
 		Wall:    *wall,
+		Role:    activeRole(abs),
 	}
 	if *title != "" {
 		o.Project = *title
@@ -696,6 +710,148 @@ func runWatch(ctx context.Context, args []string, out io.Writer) error {
 // change its own environment (and so write as another function, such as a
 // generator writing the evaluator's notes).
 var roleFile = "/etc/hdf/role"
+
+// runRole switches the person's host session to the maintainer role and back
+// (exception to rule 19, recorded per rule 38). It runs only on the host:
+// the guard denies `hdf role use` to every Claude session, so a person runs
+// it in their own terminal.
+func runRole(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("usage: hdf role use maintainer --reason TEXT [--for 2h] | clear | show")
+	}
+	sub, rest := args[0], args[1:]
+	fs := flag.NewFlagSet("hdf role "+sub, flag.ContinueOnError)
+	fs.SetOutput(out)
+	dir := fs.String("dir", ".", "project folder (with hdf/profile.yml)")
+	reason := fs.String("reason", "", "what HDF infrastructure you fix (use)")
+	dur := fs.Duration("for", 0, "how long the role stays on, e.g. 2h (use; default and maximum: isolation.maintainer.max_hours)")
+	by := fs.String("by", "", "who switches it on (use; default: git config user.name)")
+	if sub == "use" {
+		if len(rest) == 0 || rest[0] != role.Maintainer {
+			return errors.New("usage: hdf role use maintainer --reason TEXT [--for 2h]")
+		}
+		rest = rest[1:]
+	}
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if _, err := os.Stat(roleFile); err == nil {
+		return errors.New("hdf role runs on the host, in a person's terminal, never in the agent container")
+	}
+	abs, err := filepath.Abs(*dir)
+	if err != nil {
+		return err
+	}
+	setup, err := config.LoadSetup(abs)
+	if err != nil {
+		return err
+	}
+	if err := config.ValidName(setup.Name); err != nil {
+		return fmt.Errorf("profile: meta.name: %w", err)
+	}
+	path := role.Path(config.Dir(), setup.Name)
+	logPath := role.LogPath(config.Dir(), setup.Name)
+	now := time.Now()
+	host := setup.HostRole
+	if host == "" {
+		host = "no role"
+	}
+	switch sub {
+	case "show":
+		f, left, why := role.Active(path, abs, now)
+		if why != "" {
+			fmt.Fprintf(out, "role: %s (host role); maintainer is off: %s\n", host, why)
+			return nil
+		}
+		fmt.Fprintf(out, "role: maintainer, %s left (until %s), by %s: %s\n", left.Round(time.Minute), f.ExpiresAt, orNone(f.By), f.Reason)
+		return nil
+	case "use":
+		who := *by
+		if who == "" {
+			who = gitUser(abs)
+		}
+		f, err := role.Use(path, abs, *reason, who, *dur, role.Policy{Allowed: setup.MaintainerAllowed, MaxHours: setup.MaintainerMaxHours}, now)
+		if err != nil {
+			return err
+		}
+		if err := role.AppendLog(logPath, role.LogLine("use", f, now)); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "role: maintainer until %s: Claude sessions in this checkout may write HDF infrastructure, never application code\n", f.ExpiresAt)
+		remark(ctx, abs, out, fmt.Sprintf("HDF maintainer exception (rule 19, recorded per rule 38): %s. By %s, from %s until %s. HDF infrastructure only; its integration needs another specialist's approval (rule 8).", f.Reason, orNone(f.By), f.StartedAt, f.ExpiresAt))
+		return nil
+	case "clear":
+		f, _, _ := role.Active(path, abs, now)
+		had, err := role.Clear(path)
+		if err != nil {
+			return err
+		}
+		if !had {
+			fmt.Fprintf(out, "role: %s (host role); there was no maintainer role\n", host)
+			return nil
+		}
+		if err := role.AppendLog(logPath, role.LogLine("clear", f, now)); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "role: back to %s (host role)\n", host)
+		remark(ctx, abs, out, "HDF maintainer exception ended at "+now.UTC().Format(time.RFC3339)+".")
+		return nil
+	}
+	return errors.New("usage: hdf role use maintainer --reason TEXT [--for 2h] | clear | show")
+}
+
+// activeRole returns what hdf watch shows of the maintainer role: "maintainer
+// 1h20m left" while it is on, "" otherwise.
+func activeRole(dir string) func() string {
+	setup, err := config.LoadSetup(dir)
+	if err != nil || config.ValidName(setup.Name) != nil {
+		return nil
+	}
+	path := role.Path(config.Dir(), setup.Name)
+	return func() string {
+		if _, left, why := role.Active(path, dir, time.Now()); why == "" {
+			return "maintainer " + left.Round(time.Minute).String() + " left"
+		}
+		return ""
+	}
+}
+
+// remark records the role change on the chosen task, when there is one. A
+// tracker error does not undo the change: the log keeps it.
+func remark(ctx context.Context, dir string, out io.Writer, text string) {
+	prof, err := config.LoadProfile(dir)
+	if err != nil {
+		fmt.Fprintln(out, "note: not recorded on a task:", err)
+		return
+	}
+	tr, err := newTracker(prof)
+	if err != nil {
+		fmt.Fprintln(out, "note: not recorded on a task:", err)
+		return
+	}
+	s := &task.Service{Tracker: tr, Profile: prof, Out: out, StateDir: filepath.Join(config.Dir(), "state")}
+	ticket, err := s.Current()
+	if err != nil {
+		fmt.Fprintln(out, "note: no task chosen (hdf task use); the exception is recorded in the role log, ~/.config/hdf/roles/")
+		return
+	}
+	if err := s.Remark(ctx, ticket, text); err != nil {
+		fmt.Fprintf(out, "note: not recorded on %s: %v\n", ticket, err)
+		return
+	}
+	fmt.Fprintf(out, "recorded on %s (internal note)\n", ticket)
+}
+
+func gitUser(dir string) string {
+	b, err := exec.Command("git", "-C", dir, "config", "user.name").Output()
+	if err == nil && strings.TrimSpace(string(b)) != "" {
+		return strings.TrimSpace(string(b))
+	}
+	return os.Getenv("USER")
+}
 
 // agentRole is the agent function of this container: the role file, else
 // HDF_AGENT_ROLE; "" outside the container.

@@ -26,6 +26,9 @@ type Task struct {
 	Intervals     []notes.Interval
 	Warnings      []string
 	Closed        bool // closed in HDF terms: counts as points done, never listed
+	// Internal: the specialist marked the task internal at ready; it has no
+	// client verdict and goes from delivery to closure.
+	Internal bool
 }
 
 // Source is the adapter between the view and a tracker: it returns the open
@@ -68,6 +71,7 @@ func FromNotes(ticket, title, status string, st notes.Task, warnings []string) T
 		Ticket: ticket, Title: title, Status: status,
 		State: st.State, BeforeBlocked: st.BeforeBlocked, HP: st.HP, Attempt: st.Attempt,
 		Result:    st.Result,
+		Internal:  st.Internal,
 		Intervals: st.Intervals(), Warnings: warnings,
 	}
 	for _, e := range st.Events {

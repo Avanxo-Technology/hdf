@@ -231,3 +231,59 @@ func TestCheckFn(t *testing.T) {
 		}
 	}
 }
+
+func TestRole(t *testing.T) {
+	saved := roleFile
+	roleFile = filepath.Join(t.TempDir(), "none")
+	t.Cleanup(func() { roleFile = saved })
+	t.Setenv("HDF_CONFIG_DIR", t.TempDir())
+	proj := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proj, "hdf"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(proj, "hdf", name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("org-profile.yml", "isolation: { host_role: specialist, maintainer: { allowed: false, max_hours: 4 } }\n")
+	write("profile.yml", "meta: { name: demo }\n")
+	runIt := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		_, err := run(context.Background(), append([]string{"role"}, append(args, "--dir", proj)...), &out, &out)
+		return out.String(), err
+	}
+	if _, err := runIt("use", "maintainer", "--reason", "fix CI"); err == nil || !strings.Contains(err.Error(), "does not allow") {
+		t.Fatalf("not allowed: %v", err)
+	}
+	write("org-profile.yml", "isolation: { host_role: specialist, maintainer: { allowed: true, max_hours: 4 } }\n")
+	if _, err := runIt("use", "maintainer", "--reason", "fix CI", "--for", "5h"); err == nil {
+		t.Fatal("longer than max_hours must fail")
+	}
+	out, err := runIt("use", "maintainer", "--reason", "fix CI", "--for", "2h", "--by", "a person")
+	if err != nil || !strings.Contains(out, "role: maintainer until") {
+		t.Fatalf("use: %v\n%s", err, out)
+	}
+	st, err := os.Stat(filepath.Join(os.Getenv("HDF_CONFIG_DIR"), "roles", "demo.json"))
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("role file: %v %v", st, err)
+	}
+	if out, _ := runIt("show"); !strings.Contains(out, "role: maintainer, 2h0m0s left") && !strings.Contains(out, "role: maintainer, 1h59m") {
+		t.Fatalf("show: %s", out)
+	}
+	if out, err := runIt("clear"); err != nil || !strings.Contains(out, "back to specialist") {
+		t.Fatalf("clear: %v %s", err, out)
+	}
+	log, _ := os.ReadFile(filepath.Join(os.Getenv("HDF_CONFIG_DIR"), "roles", "demo.log"))
+	if lines := strings.Split(strings.TrimSpace(string(log)), "\n"); len(lines) != 2 || !strings.HasPrefix(lines[0], "use\t") || !strings.HasPrefix(lines[1], "clear\t") {
+		t.Fatalf("log: %q", log)
+	}
+	rf := filepath.Join(t.TempDir(), "role")
+	if err := os.WriteFile(rf, []byte("generator\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	roleFile = rf
+	if _, err := runIt("use", "maintainer", "--reason", "x"); err == nil || !strings.Contains(err.Error(), "never in the agent container") {
+		t.Fatalf("container: %v", err)
+	}
+}

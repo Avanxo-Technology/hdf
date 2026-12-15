@@ -329,3 +329,49 @@ func TestShowEvaluation(t *testing.T) {
 		t.Fatalf("verdict: %v\n%s", err, out)
 	}
 }
+
+func TestNotesAndInternalTask(t *testing.T) {
+	s, _, out := setup(t)
+	f := trackertest.NewFake(tracker.Task{ID: "121", Ticket: "ABC-15", Title: "Página", Status: "planned"})
+	f.Desc.Transitions = transitions
+	s.Tracker = f
+	ctx := context.Background()
+	for _, m := range []struct {
+		r    notes.Request
+		text string
+	}{
+		{notes.Request{To: "planning", Fn: "specialist"}, ""},
+		{notes.Request{To: "ready", Fn: "specialist", HP: 3, Drive: "D2,R3,I2,V2,E2", Internal: true}, "R3 by rule 22: two ratings differ."},
+		{notes.Request{To: "executing", Fn: "generator"}, ""},
+		{notes.Request{To: "evaluating", Fn: "evaluator", Evidence: "https://github.com/o/r/pull/7"}, ""},
+	} {
+		if err := s.Move(ctx, "ABC-15", m.r, m.text); err != nil {
+			t.Fatalf("move to %s: %v", m.r.To, err)
+		}
+	}
+	if err := s.Verdict(ctx, "ABC-15", "fail", "https://github.com/o/r/pull/7", "Criterion 1 fails: two rows for /contacto."); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := s.Show(ctx, "ABC-15"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Internal task: no client verdict", "Evaluation: fail (attempt 1", "\n  Criterion 1 fails: two rows for /contacto.\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("show lacks %q:\n%s", want, out)
+		}
+	}
+	out.Reset()
+	if err := s.Notes(ctx, "ABC-15"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"state_change planning -> ready  fn=specialist attempt=1 hp=3 drive=D2,R3,I2,V2,E2 internal",
+		"\n  R3 by rule 22: two ratings differ.\n",
+		"attempt fail  fn=evaluator attempt=1 evidence=https://github.com/o/r/pull/7",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("notes lacks %q:\n%s", want, out)
+		}
+	}
+}

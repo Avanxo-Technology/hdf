@@ -444,8 +444,9 @@ hdf role clear                      # back to the host role
   expires, lets the session write HDF paths, commit, push to work branches
   and open pull requests; never application code. The integration still needs
   another specialist's approval (rule 8).
-- Each `use` and `clear` adds a line to `.hdf/role-log.tsv` (event, time,
-  expiry, person, reason) and an internal note on the chosen task.
+- Each `use` and `clear` adds a line to `~/.config/hdf/roles/<meta.name>.log`
+  (mode 0600: event, time, expiry, person, reason), out of the agent's reach,
+  and an internal note on the chosen task: the record of authority.
 - `hdf watch` shows the role and its time left. It never runs in the agent
   container.
 

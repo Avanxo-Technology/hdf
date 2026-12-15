@@ -753,6 +753,7 @@ func runRole(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("profile: meta.name: %w", err)
 	}
 	path := role.Path(config.Dir(), setup.Name)
+	logPath := role.LogPath(config.Dir(), setup.Name)
 	now := time.Now()
 	host := setup.HostRole
 	if host == "" {
@@ -776,12 +777,11 @@ func runRole(ctx context.Context, args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if err := role.AppendLog(abs, role.LogLine("use", f, now)); err != nil {
+		if err := role.AppendLog(logPath, role.LogLine("use", f, now)); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "role: maintainer until %s: Claude sessions in this checkout may write HDF infrastructure, never application code\n", f.ExpiresAt)
 		remark(ctx, abs, out, fmt.Sprintf("HDF maintainer exception (rule 19, recorded per rule 38): %s. By %s, from %s until %s. HDF infrastructure only; its integration needs another specialist's approval (rule 8).", f.Reason, orNone(f.By), f.StartedAt, f.ExpiresAt))
-		warnIgnored(abs, out)
 		return nil
 	case "clear":
 		f, _, _ := role.Active(path, abs, now)
@@ -793,7 +793,7 @@ func runRole(ctx context.Context, args []string, out io.Writer) error {
 			fmt.Fprintf(out, "role: %s (host role); there was no maintainer role\n", host)
 			return nil
 		}
-		if err := role.AppendLog(abs, role.LogLine("clear", f, now)); err != nil {
+		if err := role.AppendLog(logPath, role.LogLine("clear", f, now)); err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "role: back to %s (host role)\n", host)
@@ -835,7 +835,7 @@ func remark(ctx context.Context, dir string, out io.Writer, text string) {
 	s := &task.Service{Tracker: tr, Profile: prof, Out: out, StateDir: filepath.Join(config.Dir(), "state")}
 	ticket, err := s.Current()
 	if err != nil {
-		fmt.Fprintln(out, "note: no task chosen (hdf task use); the exception is recorded in .hdf/role-log.tsv")
+		fmt.Fprintln(out, "note: no task chosen (hdf task use); the exception is recorded in the role log, ~/.config/hdf/roles/")
 		return
 	}
 	if err := s.Remark(ctx, ticket, text); err != nil {
@@ -851,13 +851,6 @@ func gitUser(dir string) string {
 		return strings.TrimSpace(string(b))
 	}
 	return os.Getenv("USER")
-}
-
-// warnIgnored warns when git would track the role log.
-func warnIgnored(dir string, out io.Writer) {
-	if exec.Command("git", "-C", dir, "check-ignore", "-q", ".hdf/role-log.tsv").Run() != nil {
-		fmt.Fprintln(out, "warning: git does not ignore .hdf/: add .hdf/ to .gitignore so the role log stays out of commits")
-	}
 }
 
 // agentRole is the agent function of this container: the role file, else

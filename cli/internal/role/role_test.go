@@ -77,16 +77,19 @@ func TestUseActiveClear(t *testing.T) {
 }
 
 func TestLog(t *testing.T) {
-	proj := t.TempDir()
+	log := LogPath(t.TempDir(), "demo")
 	f := File{ExpiresAt: "2026-12-15T16:00:00Z", By: "a\tperson", Reason: "fix CI"}
 	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
-	if err := AppendLog(proj, LogLine("use", f, at)); err != nil {
+	if err := AppendLog(log, LogLine("use", f, at)); err != nil {
 		t.Fatal(err)
 	}
-	if err := AppendLog(proj, LogLine("clear", f, at.Add(time.Hour))); err != nil {
+	if err := AppendLog(log, LogLine("clear", f, at.Add(time.Hour))); err != nil {
 		t.Fatal(err)
 	}
-	b, _ := os.ReadFile(filepath.Join(proj, ".hdf", "role-log.tsv"))
+	if st, err := os.Stat(log); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("log mode: %v %v", st, err)
+	}
+	b, _ := os.ReadFile(log)
 	want := "use\t2026-12-15T12:00:00Z\t2026-12-15T16:00:00Z\ta person\tfix CI\nclear\t2026-12-15T13:00:00Z\t2026-12-15T16:00:00Z\ta person\tfix CI\n"
 	if string(b) != want {
 		t.Fatalf("log:\n%q\nwant\n%q", b, want)

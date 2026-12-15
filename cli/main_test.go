@@ -274,7 +274,7 @@ func TestRole(t *testing.T) {
 	if out, err := runIt("clear"); err != nil || !strings.Contains(out, "back to specialist") {
 		t.Fatalf("clear: %v %s", err, out)
 	}
-	log, _ := os.ReadFile(filepath.Join(proj, ".hdf", "role-log.tsv"))
+	log, _ := os.ReadFile(filepath.Join(os.Getenv("HDF_CONFIG_DIR"), "roles", "demo.log"))
 	if lines := strings.Split(strings.TrimSpace(string(log)), "\n"); len(lines) != 2 || !strings.HasPrefix(lines[0], "use\t") || !strings.HasPrefix(lines[1], "clear\t") {
 		t.Fatalf("log: %q", log)
 	}

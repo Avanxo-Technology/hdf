@@ -147,18 +147,24 @@ func Active(path, project string, now time.Time) (f File, left time.Duration, wh
 	return f, exp.Sub(now), ""
 }
 
-// LogLine is one line of .hdf/role-log.tsv: event, time, expiry, person, reason.
+// LogPath is the role log of a project, next to its role file: outside the
+// project and every folder the agent container mounts, so an agent cannot
+// rewrite it.
+func LogPath(configDir, name string) string {
+	return filepath.Join(configDir, "roles", name+".log")
+}
+
+// LogLine is one line of the role log: event, time, expiry, person, reason.
 func LogLine(event string, f File, at time.Time) string {
 	return strings.Join([]string{event, at.UTC().Format(time.RFC3339), f.ExpiresAt, oneLine(f.By), oneLine(f.Reason)}, "\t") + "\n"
 }
 
-// AppendLog adds a line to the project's .hdf/role-log.tsv.
-func AppendLog(project, line string) error {
-	dir := filepath.Join(project, ".hdf")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+// AppendLog adds a line to the role log (mode 0600).
+func AppendLog(path, line string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "role-log.tsv"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}

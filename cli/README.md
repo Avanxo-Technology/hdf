@@ -405,6 +405,7 @@ hdf task show ABC-15                # state, HP, time in each state (America/Bog
                                     # the latest evaluation and its findings
 hdf task notes ABC-15               # every HDF note: DRIVE, reasons, evidence, findings
 hdf task remark --note "Production data done." ABC-15   # a note that keeps the state, also after closure
+hdf task release --event deployment --content 3f2a9c1 --evidence https://ci.example.test/d/7 ABC-15   # specialist: a release note
 hdf task move --fn specialist --reason reassigned ABC-15 ready   # executing -> ready: reassign it
 hdf task guard                      # exit 2 when no task is chosen (PreToolUse hook)
 ```
@@ -432,9 +433,25 @@ the revision; when it does not, it moves the task to `blocked`
 (`qa_not_deployed`) instead of ending without a verdict, and its next run
 unblocks it.
 
-`--internal` goes only on the specialist's move to `ready`: the task has no
+Before an Evaluator session, `hdf agent run` asks `environments.qa.url` from
+the agent container (its firewall, `QA_BASIC_AUTH` from `agent.env` on
+stdin). When QA does not answer, asks for basic auth, refuses the password
+or answers 5xx, the Evaluator does not start and hdf says what to fix.
+`--skip-qa-check` starts it anyway; it then moves the task to `blocked`
+(`qa_no_access`) for the criteria it cannot check, and a person checks them.
+
+`--internal` goes on the specialist's move to `ready`: the task has no
 client. It goes from `delivery` to `closure`; `verdict` is refused, and a
-client task cannot skip `verdict`.
+client task cannot skip `verdict`. When the plan missed it, the specialist
+marks it on `delivery -> closure` with `--reason` and `--note`.
+
+`release` records a release event (`approval`, `approval_invalidated`,
+`integration`, `deployment`, `rollback`, `correction`) as the specialist,
+from a person's token; the agent container refuses it. With
+`workflow.delivery_needs_deployment: true` in the profile, the move to
+`delivery` needs a `deployment` note of the current attempt, or `--reason
+no_release` when there is nothing to deploy; the refusal lists the `Release
+steps` section of the task description.
 
 ## Maintainer role
 

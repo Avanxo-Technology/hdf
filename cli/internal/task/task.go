@@ -382,6 +382,12 @@ func (s *Service) move(ctx context.Context, l Loaded, r notes.Request, text stri
 	if err != nil {
 		return fmt.Errorf("%s: %w", l.Task.Ticket, err)
 	}
+	if r.Internal && r.To == notes.Closure && strings.TrimSpace(text) == "" {
+		return fmt.Errorf("%s: a task marked internal at delivery needs a --note that says why it has no client verdict", l.Task.Ticket)
+	}
+	if r.To == notes.Delivery && s.Profile.DeliveryNeedsDeployment && !l.State.Deployed() && r.Reason != notes.NoRelease {
+		return fmt.Errorf("%s: %s", l.Task.Ticket, s.releaseMissing(l))
+	}
 	if r.Fn == "specialist" {
 		id, err := s.Tracker.Whoami(ctx)
 		if err != nil {
@@ -415,6 +421,69 @@ func (s *Service) move(ctx context.Context, l Loaded, r notes.Request, text stri
 		}
 	}
 	fmt.Fprintf(s.Out, "%s: %s -> %s (%s, attempt %d). %s: %s.\n", l.Task.Ticket, orDash(e.From), e.To, e.Type, e.Attempt, d.Name, target)
+	return nil
+}
+
+// releaseMissing says what a move to delivery needs when the profile asks for
+// a deployment first, with the release steps of the plan when the
+// description has them.
+func (s *Service) releaseMissing(l Loaded) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "delivery means the work is in production (workflow.delivery_needs_deployment), and attempt %d has no deployment note.\n", l.State.Attempt)
+	if steps := releaseSteps(l.Task.Description); steps != "" {
+		fmt.Fprintf(&b, "Release steps of the plan:\n%s\n", indent(steps))
+	}
+	b.WriteString("When every step is done, record the deploy: hdf task release --event deployment --content <commit> --evidence <URL of the deploy or of the live check>\n")
+	fmt.Fprintf(&b, "With nothing to deploy: hdf task move --fn specialist --reason %s %s delivery", notes.NoRelease, l.Task.Ticket)
+	return b.String()
+}
+
+// releaseSteps returns the section of a task description whose heading
+// starts with "Release" (hdf-plan writes it), without the heading.
+func releaseSteps(desc string) string {
+	var out []string
+	in := false
+	for _, line := range strings.Split(desc, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "#") {
+			in = strings.HasPrefix(strings.ToLower(strings.TrimSpace(strings.TrimLeft(t, "#"))), "release")
+			continue
+		}
+		if in {
+			out = append(out, line)
+		}
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+// Release writes a release note that keeps the task's state: the
+// specialist copies the reference of the protected control or mechanism
+// (approval, integration, deployment, rollback, correction). Only a person
+// writes it.
+func (s *Service) Release(ctx context.Context, ref string, e notes.Event, text string) error {
+	l, err := s.Load(ctx, ref)
+	if err != nil {
+		return err
+	}
+	e, err = l.State.Release(e)
+	if err != nil {
+		return fmt.Errorf("%s: %w", l.Task.Ticket, err)
+	}
+	id, err := s.Tracker.Whoami(ctx)
+	if err != nil {
+		return fmt.Errorf("%s: cannot check who writes the note: %w", l.Task.Ticket, err)
+	}
+	if id.Kind != tracker.Human {
+		return fmt.Errorf("%s: only a person writes a release note; this token belongs to a %s", l.Task.Ticket, id.Kind)
+	}
+	body, err := notes.Format(e, text)
+	if err != nil {
+		return err
+	}
+	if err := s.Tracker.AddNote(ctx, l.Task, body); err != nil {
+		return err
+	}
+	fmt.Fprintf(s.Out, "%s: %s recorded (state %s, attempt %d).\n", l.Task.Ticket, e.Type, e.To, e.Attempt)
 	return nil
 }
 

@@ -53,7 +53,7 @@ const usage = `hdf: agent environments and task telemetry for HDF projects
   hdf firewall remove HOST [--dir .]
 
   hdf agent up|down|status|shell     run the project's agent container (.devcontainer/compose.yml)
-  hdf agent run --task TICKET [--role generator|evaluator] [--handoff]
+  hdf agent run --task TICKET [--role generator|evaluator] [--handoff] [--skip-qa-check]
                                      start the agent on a task without a terminal; prints its log
   hdf agent base                     build hdf's base image of the agent (up and the dev container run it)
   hdf agent login                    sign the agent's Claude Code in to a Claude subscription (agent_auth: session)
@@ -72,7 +72,11 @@ const usage = `hdf: agent environments and task telemetry for HDF projects
                                      --internal with ready: a task with no client (no verdict)
                                      --needs-qa with ready: the evaluator checks QA after the deploy
                                      executing -> ready --reason reassigned: the specialist reassigns it
+                                     delivery -> closure --internal --reason R --note T: no client after all
+                                     delivery --reason no_release: nothing to deploy (workflow.delivery_needs_deployment)
   hdf task remark [TICKET] --note T  a note that keeps the state (a correction, also after closure)
+  hdf task release --event E [TICKET] specialist only: record approval, integration, deployment, rollback
+                                     or correction (--content, --evidence, ...); keeps the state
   hdf task verdict [TICKET]          evaluator only: record pass or fail; pass moves to awaiting_review
   hdf task check TICKET              report notes that were not used
   hdf task guard                     exit 2 when no task is chosen (for hooks)
@@ -342,6 +346,10 @@ func runAgent(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if args[0] == "run" {
 		fs.BoolVar(&handoff, "handoff", false, "wait for the Generator to end, then start the Evaluator when the task lets it (also on with workflow.handoff.generator_to_evaluator: automatic)")
 	}
+	skipQA := false
+	if args[0] == "run" {
+		fs.BoolVar(&skipQA, "skip-qa-check", false, "start the Evaluator although it cannot open QA from its container; it then blocks the task with qa_no_access")
+	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -376,6 +384,7 @@ func runAgent(ctx context.Context, args []string, out, errOut io.Writer) error {
 		if err != nil {
 			return err
 		}
+		r.SkipQACheck = skipQA
 		return r.Run(ctx)
 	case "down":
 		return st.run(ctx, *role, "down")
@@ -514,7 +523,7 @@ func (s *composeStack) Up(ctx context.Context, role string) error {
 	return waitFirewall(ctx, s.e, s.compose)
 }
 
-const taskUsage = "usage: hdf task list|show|notes|use|current|clear|move|remark|verdict|check|guard (hdf help lists what each does)"
+const taskUsage = "usage: hdf task list|show|notes|use|current|clear|move|remark|release|verdict|check|guard (hdf help lists what each does)"
 
 func runTask(ctx context.Context, args []string, out, errOut io.Writer) (int, error) {
 	if len(args) == 0 {
@@ -539,8 +548,20 @@ func runTask(ctx context.Context, args []string, out, errOut io.Writer) (int, er
 		fs.StringVar(&r.Evidence, "evidence", "", "PR, CI run or commit URL")
 		fs.StringVar(&r.Previous, "prev", "", "ticket of the task a client rejection replaced (first note only)")
 		fs.StringVar(&note, "note", "", "text for people, after the marker line")
-		fs.BoolVar(&r.Internal, "internal", false, "with ready, by the specialist: an internal task with no client verdict (delivery goes to closure)")
+		fs.BoolVar(&r.Internal, "internal", false, "with ready, by the specialist: an internal task with no client verdict (delivery goes to closure); also on delivery -> closure, with --reason and --note, when the plan missed it")
 		fs.BoolVar(&r.NeedsQA, "needs-qa", false, "with ready, by the specialist: the criteria are checked in QA; the handoff starts the evaluator after the merge into the QA branch and the deploy")
+	}
+	var rel notes.Event
+	if args[0] == "release" {
+		fs.StringVar(&rel.Type, "event", "", "approval, approval_invalidated, integration, deployment, rollback or correction")
+		fs.StringVar(&rel.Content, "content", "", "the exact version: commit, tag or content id")
+		fs.StringVar(&rel.Approval, "approval", "", "with approval: reference of the approval in the protected control (URL)")
+		fs.StringVar(&rel.Approver, "approver", "", "with approval: specialist or substitute")
+		fs.StringVar(&rel.Irreversible, "irreversible", "", "with approval: true or false")
+		fs.StringVar(&rel.Evidence, "evidence", "", "URL of the merge, the deploy or the live check")
+		fs.StringVar(&rel.Signal, "signal", "", "with rollback: the signal that was met")
+		fs.StringVar(&rel.Target, "target", "", "with rollback: the version it went back to")
+		fs.StringVar(&note, "note", "", "text for people, e.g. the data changes and checks done")
 	}
 	if args[0] == "remark" {
 		fs.StringVar(&r.Fn, "fn", agentRole(), "agent function writing the note (default: the agent container's role)")
@@ -553,6 +574,9 @@ func runTask(ctx context.Context, args []string, out, errOut io.Writer) (int, er
 	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2, err
+	}
+	if args[0] == "release" && agentRole() != "" {
+		return 2, errors.New("the agent never writes release notes: the specialist records them, as a person, outside the agent's session")
 	}
 	pos := fs.Args()
 	prof, err := config.LoadProfile(*dir)
@@ -657,6 +681,19 @@ func runTask(ctx context.Context, args []string, out, errOut io.Writer) (int, er
 			return 2, err
 		}
 		return code(s.Remark(ctx, ticket, r.Fn, note))
+	case "release":
+		ticket := ""
+		switch len(pos) {
+		case 0:
+			if ticket, err = s.Current(); err != nil {
+				return 1, err
+			}
+		case 1:
+			ticket = pos[0]
+		default:
+			return 2, errors.New("usage: hdf task release --event deployment --content COMMIT --evidence URL [--note TEXT] [TICKET]")
+		}
+		return code(s.Release(ctx, ticket, rel, note))
 	case "verdict":
 		ticket := ""
 		switch len(pos) {

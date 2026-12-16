@@ -38,7 +38,7 @@ is reported and not used.
 | `reason` | on `block`, `rejection`, re-estimation, `cancellation` | `blocker_reason` | short code, e.g. `missing_access`, `criteria_failed`, `scope_change` |
 | `evidence` | optional | `evidence_ref` | PR URL, CI run URL or commit |
 | `prev` | on the first note of a task that replaces a rejected one | `previous_task_id` | the old ticket, e.g. `ABC-15` |
-| `internal` | optional, only on the specialist's note that enters `ready` | `internal_task` | `true`: an internal task with no client (below) |
+| `internal` | optional, on the specialist's note that enters `ready`, or on `delivery -> closure` with a `reason` | `internal_task` | `true`: an internal task with no client (below) |
 | `qa` | optional, only on the specialist's note that enters `ready` | none (plugin only) | `true`: the criteria are checked in QA; the handoff starts the Evaluator after the merge into the QA branch and the deploy |
 | `content` | on release events (below) | `content_id` | commit SHA of the exact evaluated and approved version |
 | `approval` | on `approval` | `approval_ref` | link to the approval in the protected control |
@@ -159,12 +159,25 @@ When QA does not have the revision yet, the Evaluator does not record a
 verdict: it moves the task to `blocked` with reason `qa_not_deployed`. Its
 next run unblocks it (`blocked -> evaluating`, written by the evaluator).
 
+When the Evaluator cannot open QA at all (QA refuses it or does not answer),
+it does not record a verdict either: it moves the task to `blocked` with
+reason `qa_no_access`, with the result of each criterion it could check. A
+person then checks the QA criteria, or gives the Evaluator access. Before an
+Evaluator session, `hdf agent run` asks `environments.qa.url` from the agent
+container, behind its firewall and with `QA_BASIC_AUTH`, and does not start
+when QA does not let the agent in; `--skip-qa-check` starts it anyway.
+
 An internal task has no client: internal development, for example cleaning
 data or HDF infrastructure. The specialist marks it when it becomes ready:
 `hdf task move --fn specialist --hp 2 --drive D1,R2,I1,V1,E1 --internal
 ABC-15 ready`. It goes from `delivery` to `closure`; `verdict` is refused, and
 a client task cannot skip `verdict`. `hdf task show` and `hdf watch` say so,
 and the task does not count in client acceptance metrics.
+
+When the plan missed it and the task turns out to have no client, the
+specialist marks it at the end: `hdf task move --fn specialist --internal
+--reason no_client --note "<why>" ABC-15 closure` from `delivery`. The
+reason and the note are required; `qa` cannot go there.
 
 ```
 ... -> internal_acceptance -> delivery -> closure      (internal task)
@@ -236,8 +249,23 @@ in the organization profile: until they are set, integration and deploy wait.
 hdf:v1 event=approval from=verdict to=verdict fn=specialist attempt=1 rework=false content=3f2a9c1 approval=https://github.com/o/r/pull/9#pullrequestreview-1 approver=specialist irreversible=false
 ```
 
+The specialist writes them with `hdf task release`, as a person and outside
+the agent's session (the agent container refuses the command):
+
+```
+hdf task release --event deployment --content 3f2a9c1 --evidence https://ci.example.test/deploys/7 --note "Release PR merged, 6 CMS rows changed, cache purged, live check done." ABC-15
+```
+
 `hdf task show` lists the release events. A release note written by a bot, by
 an agent function, or in another state is listed as invalid and not used.
+
+With `workflow.delivery_needs_deployment: true`, an organization whose
+`delivery` means "in production" asks for a `deployment` note of the
+current attempt before `internal_acceptance -> delivery`. The refusal lists
+the plan's release steps (the `Release steps` section of the task
+description). A task with nothing to deploy moves with `--reason
+no_release`. Without the key (the default), the release can follow the
+client's verdict, as the core allows.
 
 ## Rules for the agent
 

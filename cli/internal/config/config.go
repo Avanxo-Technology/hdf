@@ -77,6 +77,11 @@ type Profile struct {
 	// Handoff is workflow.handoff.generator_to_evaluator: HandoffAutomatic
 	// starts the Evaluator when the Generator leaves the task in evaluating.
 	Handoff string
+	// DeliveryNeedsDeployment is workflow.delivery_needs_deployment: a task
+	// moves to delivery only after a deployment note of its current attempt,
+	// or with --reason no_release. For an organization whose delivery means
+	// "in production".
+	DeliveryNeedsDeployment bool
 }
 
 // HandoffAutomatic is the workflow.handoff.generator_to_evaluator value that
@@ -91,6 +96,7 @@ type rawProfile struct {
 		RequireTask  *bool             `yaml:"require_task_before_work"`
 		RequireHP    *bool             `yaml:"require_hp_before_execution"`
 		BlockedInWIP *bool             `yaml:"blocked_counts_in_wip"`
+		NeedsDeploy  *bool             `yaml:"delivery_needs_deployment"`
 		Handoff      struct {
 			GeneratorToEvaluator string `yaml:"generator_to_evaluator"`
 		} `yaml:"handoff"`
@@ -115,15 +121,16 @@ func LoadProfile(projectDir string) (Profile, error) {
 		return Profile{}, err
 	}
 	p := Profile{
-		Tracker:       firstStr(proj.Workflow.Tracker, org.Workflow.Tracker),
-		TrackerConfig: trackerConfig(org.Workflow.rawTracker, proj.Workflow.rawTracker),
-		States:        org.Workflow.States,
-		RequireTask:   firstBool(proj.Workflow.RequireTask, org.Workflow.RequireTask),
-		RequireHP:     firstBool(proj.Workflow.RequireHP, org.Workflow.RequireHP),
-		TelemetrySink: firstStr(proj.Telemetry.Sink, org.Telemetry.Sink),
-		Marker:        firstStr(proj.Telemetry.Marker, org.Telemetry.Marker),
-		BlockedInWIP:  firstBool(proj.Workflow.BlockedInWIP, org.Workflow.BlockedInWIP),
-		Handoff:       firstStr(proj.Workflow.Handoff.GeneratorToEvaluator, org.Workflow.Handoff.GeneratorToEvaluator),
+		Tracker:                 firstStr(proj.Workflow.Tracker, org.Workflow.Tracker),
+		TrackerConfig:           trackerConfig(org.Workflow.rawTracker, proj.Workflow.rawTracker),
+		States:                  org.Workflow.States,
+		RequireTask:             firstBool(proj.Workflow.RequireTask, org.Workflow.RequireTask),
+		RequireHP:               firstBool(proj.Workflow.RequireHP, org.Workflow.RequireHP),
+		TelemetrySink:           firstStr(proj.Telemetry.Sink, org.Telemetry.Sink),
+		Marker:                  firstStr(proj.Telemetry.Marker, org.Telemetry.Marker),
+		BlockedInWIP:            firstBool(proj.Workflow.BlockedInWIP, org.Workflow.BlockedInWIP),
+		DeliveryNeedsDeployment: firstBool(proj.Workflow.NeedsDeploy, org.Workflow.NeedsDeploy),
+		Handoff:                 firstStr(proj.Workflow.Handoff.GeneratorToEvaluator, org.Workflow.Handoff.GeneratorToEvaluator),
 	}
 	if n, err := strconv.Atoi(firstStr(proj.Limits.WIPLimitHP, org.Limits.WIPLimitHP)); err == nil && n > 0 {
 		p.WIPLimitHP = n

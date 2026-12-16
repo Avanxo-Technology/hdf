@@ -28,8 +28,12 @@ adapter's code in the pack's last commit. Else it builds the adapter with Go,
 which needs `make install` from the source; without it, it says why and
 stops. When it fails, it leaves nothing behind, so you can run it again.
 
-After `hdf org add`, install the organization's plugin in Claude Code from the
-pack's marketplace, as the pack's README says.
+After `hdf org add`, add the pack's marketplace in Claude Code and enable the
+organization's plugin per project (`--scope project`), as the pack's README
+says: never at user scope, where the HDF guard runs in every project. A pack's
+bootstrap skill declares the plugin and its dependencies, the HDF core and
+`hdf-tools`, in the project's `.claude/settings.json`: Claude Code does not
+enable dependencies on its own.
 
 ## Make a pack
 

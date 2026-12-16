@@ -102,16 +102,26 @@ read it.
 
 ## 5. Install the plugins in Claude Code
 
-In Claude Code, from your organization's marketplace (the pack's README names
-it and the plugin):
+Add your organization's marketplace (the pack's README names it and the
+plugin):
 
 ```
-/plugin marketplace add <owner>/<repo>
-/plugin install <organization plugin>@<marketplace>
+claude plugin marketplace add <owner>/<repo>
 ```
 
-The HDF core and `hdf-tools` install with it as dependencies. Start Claude Code
-from a terminal that has the `PATH` and the token from steps 2 and 4.
+HDF runs only in the projects that use it: never enable its plugins for every
+project (user scope). The HDF guard blocks merges and pushes, and at user scope
+it does so in all your projects. A project set up with HDF enables the plugins
+in its `.claude/settings.json`; Claude Code offers to install them when you
+open it. To set up a new project, from its folder:
+
+```
+claude plugin install <organization plugin>@<marketplace> --scope project
+```
+
+It enables the organization's plugin and its dependencies, the HDF core and
+`hdf-tools`, in that project only. Start Claude Code from a terminal that has
+the `PATH` and the token from steps 2 and 4.
 
 ## 6. Check
 

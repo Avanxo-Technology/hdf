@@ -103,6 +103,10 @@ func (g *Project) Doctor(ctx context.Context, dir string) error {
 		missing, err := g.notInClaude(ctx, plugins)
 		line(err == nil && len(missing) == 0, "plugins installed in Claude Code",
 			"install them in Claude Code: "+strings.Join(missing, ", ")+" (docs/new-machine.md, step 5)")
+		on := enabledIn(claudeUserSettings(), plugins)
+		line(len(on) == 0, "HDF plugins off for projects without HDF (not enabled at user scope)",
+			"they are enabled for every project, so the HDF guard blocks merges and pushes in projects without HDF: "+
+				"claude plugin disable "+strings.Join(on, " ")+" --scope user (each HDF project enables them in its .claude/settings.json)")
 	}
 
 	abs, err := filepath.Abs(dir)
@@ -120,6 +124,18 @@ func (g *Project) Doctor(ctx context.Context, dir string) error {
 				line(os.Getenv(d.TokenEnv) != "", "your own "+d.Name+" token in this shell ("+d.TokenEnv+")",
 					"export it from your shell file, from a secret store (docs/new-machine.md, step 4); hdf task on this machine writes as you")
 			}
+		}
+		if len(plugins) > 0 {
+			var off []string
+			on := append(enabledIn(filepath.Join(abs, ".claude", "settings.json"), plugins),
+				enabledIn(filepath.Join(abs, ".claude", "settings.local.json"), plugins)...)
+			for _, p := range plugins {
+				if !slices.ContainsFunc(on, func(id string) bool { n, _, _ := strings.Cut(id, "@"); return n == p }) {
+					off = append(off, p)
+				}
+			}
+			line(len(off) == 0, "HDF plugins enabled for this project (.claude/settings.json)",
+				"not enabled here: "+strings.Join(off, ", ")+". From the project folder: claude plugin install <organization plugin>@<marketplace> --scope project (it enables its dependencies), or run the organization's bootstrap skill")
 		}
 		if _, err := os.Stat(filepath.Join(abs, ".devcontainer", ".env")); err != nil {
 			line(false, "the agent's environment on this machine", "run hdf project init (docs/new-project.md or docs/existing-project.md)")
@@ -145,17 +161,49 @@ func (g *Project) Doctor(ctx context.Context, dir string) error {
 	return nil
 }
 
-// notInClaude returns the plugins that Claude Code has not installed and
-// enabled (claude plugin list --json: one object per install, id
-// name@marketplace).
+// claudeUserSettings is Claude Code's user settings file.
+var claudeUserSettings = func() string {
+	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
+		return filepath.Join(d, "settings.json")
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".claude", "settings.json")
+}
+
+// enabledIn returns the ids (name@marketplace) of plugins that the settings
+// file at path enables. A missing or unreadable file enables none.
+func enabledIn(path string, plugins []string) []string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var s struct {
+		EnabledPlugins map[string]bool `json:"enabledPlugins"`
+	}
+	if json.Unmarshal(b, &s) != nil {
+		return nil
+	}
+	var ids []string
+	for id, on := range s.EnabledPlugins {
+		name, _, _ := strings.Cut(id, "@")
+		if on && slices.Contains(plugins, name) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// notInClaude returns the plugins that Claude Code has not installed, in any
+// scope (claude plugin list --json: one object per install, id
+// name@marketplace). Whether they are on is per project: see enabledIn.
 func (g *Project) notInClaude(ctx context.Context, plugins []string) ([]string, error) {
 	out, err := g.R.Run(ctx, nil, "claude", "plugin", "list", "--json")
 	if err != nil {
 		return plugins, err
 	}
 	type install struct {
-		ID      string `json:"id"`
-		Enabled bool   `json:"enabled"`
+		ID string `json:"id"`
 	}
 	var installs []install
 	if err := json.Unmarshal([]byte(out), &installs); err != nil {
@@ -165,7 +213,7 @@ func (g *Project) notInClaude(ctx context.Context, plugins []string) ([]string, 
 	for _, p := range plugins {
 		if !slices.ContainsFunc(installs, func(i install) bool {
 			name, _, _ := strings.Cut(i.ID, "@")
-			return name == p && i.Enabled
+			return name == p
 		}) {
 			missing = append(missing, p)
 		}

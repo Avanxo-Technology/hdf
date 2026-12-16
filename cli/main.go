@@ -70,6 +70,9 @@ const usage = `hdf: agent environments and task telemetry for HDF projects
   hdf task current | clear           show or forget the chosen task
   hdf task move  [TICKET] STATE      record a transition (internal note) and move the tracker
                                      --internal with ready: a task with no client (no verdict)
+                                     --needs-qa with ready: the evaluator checks QA after the deploy
+                                     executing -> ready --reason reassigned: the specialist reassigns it
+  hdf task remark [TICKET] --note T  a note that keeps the state (a correction, also after closure)
   hdf task verdict [TICKET]          evaluator only: record pass or fail; pass moves to awaiting_review
   hdf task check TICKET              report notes that were not used
   hdf task guard                     exit 2 when no task is chosen (for hooks)
@@ -511,9 +514,16 @@ func (s *composeStack) Up(ctx context.Context, role string) error {
 	return waitFirewall(ctx, s.e, s.compose)
 }
 
+const taskUsage = "usage: hdf task list|show|notes|use|current|clear|move|remark|verdict|check|guard (hdf help lists what each does)"
+
 func runTask(ctx context.Context, args []string, out, errOut io.Writer) (int, error) {
 	if len(args) == 0 {
-		return 2, errors.New("usage: hdf task list|show|notes|use|current|clear|move|verdict|check|guard")
+		return 2, errors.New(taskUsage)
+	}
+	switch args[0] {
+	case "-h", "--help", "help":
+		fmt.Fprintln(out, taskUsage)
+		return 0, nil
 	}
 	fs := flag.NewFlagSet("hdf task "+args[0], flag.ContinueOnError)
 	fs.SetOutput(out)
@@ -530,6 +540,11 @@ func runTask(ctx context.Context, args []string, out, errOut io.Writer) (int, er
 		fs.StringVar(&r.Previous, "prev", "", "ticket of the task a client rejection replaced (first note only)")
 		fs.StringVar(&note, "note", "", "text for people, after the marker line")
 		fs.BoolVar(&r.Internal, "internal", false, "with ready, by the specialist: an internal task with no client verdict (delivery goes to closure)")
+		fs.BoolVar(&r.NeedsQA, "needs-qa", false, "with ready, by the specialist: the criteria are checked in QA; the handoff starts the evaluator after the merge into the QA branch and the deploy")
+	}
+	if args[0] == "remark" {
+		fs.StringVar(&r.Fn, "fn", agentRole(), "agent function writing the note (default: the agent container's role)")
+		fs.StringVar(&note, "note", "", "the text: a correction or an addition (required)")
 	}
 	if args[0] == "verdict" {
 		fs.StringVar(&result, "result", "", "evaluation result: pass or fail")
@@ -623,6 +638,25 @@ func runTask(ctx context.Context, args []string, out, errOut io.Writer) (int, er
 		}
 		r.Reason = strings.TrimSpace(r.Reason)
 		return code(s.Move(ctx, ticket, r, note))
+	case "remark":
+		ticket := ""
+		switch len(pos) {
+		case 0:
+			if ticket, err = s.Current(); err != nil {
+				return 1, err
+			}
+		case 1:
+			ticket = pos[0]
+		default:
+			return 2, errors.New("usage: hdf task remark --note TEXT [--fn FUNCTION] [TICKET]")
+		}
+		if r.Fn == "" {
+			return 2, errors.New("give --fn (planner, generator, evaluator or specialist) or set HDF_AGENT_ROLE")
+		}
+		if err := checkFn(agentRole(), r.Fn); err != nil {
+			return 2, err
+		}
+		return code(s.Remark(ctx, ticket, r.Fn, note))
 	case "verdict":
 		ticket := ""
 		switch len(pos) {
@@ -642,7 +676,7 @@ func runTask(ctx context.Context, args []string, out, errOut io.Writer) (int, er
 		}
 		return code(s.Verdict(ctx, ticket, strings.TrimSpace(result), r.Evidence, note))
 	}
-	return 2, fmt.Errorf("unknown task command %q", args[0])
+	return 2, fmt.Errorf("unknown task command %q\n%s", args[0], taskUsage)
 }
 
 func runWatch(ctx context.Context, args []string, out io.Writer) error {
@@ -838,7 +872,7 @@ func remark(ctx context.Context, dir string, out io.Writer, text string) {
 		fmt.Fprintln(out, "note: no task chosen (hdf task use); the exception is recorded in the role log, ~/.config/hdf/roles/")
 		return
 	}
-	if err := s.Remark(ctx, ticket, text); err != nil {
+	if err := s.PlainNote(ctx, ticket, text); err != nil {
 		fmt.Fprintf(out, "note: not recorded on %s: %v\n", ticket, err)
 		return
 	}

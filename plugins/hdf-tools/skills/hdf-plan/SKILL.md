@@ -24,7 +24,10 @@ Planning order (guia-planeacion-finops, "Estimate a deliverable with DRIVE"): th
 1. **Show the task.** Run `hdf task show TICKET`. If it is closed or cancelled, stop. If it already has HP, say so: a new value needs `--reason scope_change`.
 2. **Open planning.** Ask the specialist to confirm, then run `hdf task use TICKET` and `hdf task move --fn specialist TICKET planning`. Skip the move if the HDF state is already `planning`.
 3. **Description.** Read the task title and description. Check them against the code and the live site when the task names pages or files. If they do not match what you find, say what is wrong and propose a corrected text.
-4. **Acceptance criteria.** Propose 1 to 3 observable criteria (what a person or a check can verify, not how to build it). The specialist edits or approves them.
+4. **Acceptance criteria.** Propose 1 to 3 observable criteria (what a person or a check can verify, not how to build it). The specialist edits or approves them. For each criterion, agree with the specialist:
+   - **Who verifies it.** The Evaluator works read-only. When a check needs a change (purge a cache, edit and restore a record, a production check), write in the criterion who does it (the specialist or another person) and what record the Evaluator accepts (a note with `hdf task remark`, a screenshot, a link). A criterion the Evaluator cannot check and that names nobody blocks the evaluation.
+   - **Where.** Whether it is checked in the QA environment (the work must be merged into the QA branch and deployed first) or in the pull request and CI.
+   - **Baseline.** When the criterion compares against the current state (meta tags, a sitemap, records), record the complete current values before work starts, in the tracker description or a file the criterion names, not a count or a summary.
 5. **Write the agreed text.** The description and the criteria go in the tracker task description, because the client agrees on them. If a tool of the tracker that updates the description is connected, use it after the specialist approves the exact text. Never write them as a comment: comments can reach the client. Without such a tool, give the text to the specialist to paste.
 6. **DRIVE.** Propose a rating from 1 to 5 for each dimension, each on its own, with a one-line reason (`core/RULES.md` rule 28):
    - D (Definition), R (Risk), I (Information: knowledge or access needed), V (Verification), E (Execution).
@@ -43,6 +46,7 @@ Planning order (guia-planeacion-finops, "Estimate a deliverable with DRIVE"): th
 9. **Move to ready.** A task is ready only with scope, criteria, estimate, permissions, dependencies and the client's agreement (rule 23). If the client has not agreed, do not move it. Show the exact command and run it only after the specialist confirms:
    `hdf task move --fn specialist --drive D?,R?,I?,V?,E? --hp N --note "<criteria in one line>; first rating D?,R?,I?,V?,E? S=?.??" TICKET ready`
    `--drive` holds the final rating. Add the second rating to the note when there is one.
+   When a criterion is checked in QA (step 4), add `--needs-qa`: with `hdf agent run --handoff`, the Evaluator then starts only after the pull request is merged into the QA branch and deployed.
    Ask whether the task has a client. An internal task (internal development with no client, e.g. cleaning data or fixing HDF infrastructure) has no client agreement to wait for and no client verdict: with the specialist's confirmation, add `--internal`. It then goes from delivery to closure. Do not add it to a task a client asked for or will receive.
 10. **Report.** Run `hdf task show TICKET` and show the HDF state, the HP and the tracker status.
 

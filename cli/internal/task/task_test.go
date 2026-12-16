@@ -375,3 +375,41 @@ func TestNotesAndInternalTask(t *testing.T) {
 		}
 	}
 }
+
+func TestRemarkAndNeedsQA(t *testing.T) {
+	s, _, out := setup(t)
+	f := trackertest.NewFake(tracker.Task{ID: "121", Ticket: "ABC-15", Title: "Página", Status: "planned"})
+	f.Desc.Transitions = transitions
+	s.Tracker = f
+	ctx := context.Background()
+	if err := s.Remark(ctx, "ABC-15", "specialist", "too early"); err == nil {
+		t.Fatal("a remark needs a task with HDF notes")
+	}
+	for _, r := range []notes.Request{
+		{To: "planning", Fn: "specialist"},
+		{To: "ready", Fn: "specialist", HP: 3, Drive: "D2,R3,I2,V2,E2", NeedsQA: true},
+	} {
+		if err := s.Move(ctx, "ABC-15", r, ""); err != nil {
+			t.Fatalf("move to %s: %v", r.To, err)
+		}
+	}
+	if err := s.Remark(ctx, "ABC-15", "specialist", "The QA purge is done by the specialist."); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := s.Show(ctx, "ABC-15"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"HDF state: ready", "Needs QA:", "Remark (specialist,", "  The QA purge is done by the specialist."} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("show lacks %q:\n%s", want, out)
+		}
+	}
+	out.Reset()
+	if err := s.Notes(ctx, "ABC-15"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "remark") || !strings.Contains(out.String(), "The QA purge is done by the specialist.") {
+		t.Fatalf("notes:\n%s", out)
+	}
+}

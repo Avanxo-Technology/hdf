@@ -462,3 +462,81 @@ func TestNoteText(t *testing.T) {
 		t.Fatal("internal=false is not written")
 	}
 }
+
+func TestNeedsQAAndReassign(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	at := func(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
+	var task Task
+	write(t, &task, Request{To: Planning, Fn: "specialist"}, at(0))
+	if _, err := task.Next(Request{To: Ready, Fn: "planner", HP: 2, Drive: "D1,R2,I1,V1,E1", NeedsQA: true}, true); err == nil {
+		t.Fatal("only the specialist marks a task as needing QA")
+	}
+	write(t, &task, Request{To: Ready, Fn: "specialist", HP: 2, Drive: "D1,R2,I1,V1,E1", NeedsQA: true}, at(1))
+	if !task.NeedsQA {
+		t.Fatal("qa at ready")
+	}
+	write(t, &task, Request{To: Executing, Fn: "generator"}, at(2))
+
+	if _, err := task.Next(Request{To: Ready, Fn: "specialist"}, true); err == nil || !strings.Contains(err.Error(), "--reason reassigned") {
+		t.Fatalf("a reassignment needs its reason: %v", err)
+	}
+	if _, err := task.Next(Request{To: Ready, Fn: "generator", Reason: Reassigned}, true); err == nil {
+		t.Fatal("only the specialist reassigns")
+	}
+	if _, err := task.Next(Request{To: Ready, Fn: "specialist", Reason: Reassigned, Internal: true}, true); err == nil {
+		t.Fatal("a reassignment keeps the marks")
+	}
+	e := write(t, &task, Request{To: Ready, Fn: "specialist", Reason: Reassigned}, at(3))
+	if e.From != Executing || task.State != Ready || !task.NeedsQA || task.Attempt != 1 {
+		t.Fatalf("reassigned: %+v %s qa=%v attempt=%d", e, task.State, task.NeedsQA, task.Attempt)
+	}
+	write(t, &task, Request{To: Executing, Fn: "generator"}, at(4))
+	if task.Attempt != 1 {
+		t.Fatalf("a reassignment is not a new attempt: %d", task.Attempt)
+	}
+
+	forged := append(history(&task), Event{NoteID: "f", Type: "state_change", From: Executing, To: Ready, Fn: "specialist", AuthorKind: "human", Attempt: 1, At: at(5)})
+	if r := Replay(forged); r.State != Executing || len(r.Invalid) != 1 {
+		t.Fatalf("executing -> ready without reason must not replay: %s %v", r.State, r.Invalid)
+	}
+	body, _ := Format(Event{Type: "state_change", From: Planning, To: Ready, Fn: "specialist", Attempt: 1, NeedsQA: true}, "")
+	if got, _, err := Parse(body); err != nil || !got.NeedsQA || !strings.Contains(body, " qa=true") {
+		t.Fatalf("qa round trip: %q %+v %v", body, got, err)
+	}
+}
+
+func TestRemark(t *testing.T) {
+	evs := toVerdict()
+	evs = append(evs, Event{NoteID: "10", Type: "verdict", From: Verdict, To: Closure, Fn: "specialist", AuthorKind: "human", Attempt: 1, At: time.Unix(9, 0)})
+	task := Replay(evs)
+	if task.State != Closure {
+		t.Fatalf("setup: %s %v", task.State, task.Invalid)
+	}
+	if _, err := task.Remark("specialist", " "); err == nil {
+		t.Fatal("a remark needs text")
+	}
+	e, err := task.Remark("specialist", "Production data is done.")
+	if err != nil || e.From != Closure || e.To != Closure {
+		t.Fatalf("remark after closure: %+v %v", e, err)
+	}
+	body, err := Format(e, "Production data is done.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, _, err := Parse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.NoteID, parsed.AuthorKind, parsed.At = "11", "human", time.Unix(10, 0)
+	got := Replay(append(evs, parsed))
+	if got.State != Closure || len(got.Remarks) != 1 || got.Remarks[0].Text != "Production data is done." || len(got.Invalid) != 0 {
+		t.Fatalf("replay: %s %+v %v", got.State, got.Remarks, got.Invalid)
+	}
+	parsed.AuthorKind = "bot"
+	if r := Replay(append(evs, parsed)); len(r.Remarks) != 0 || len(r.Invalid) != 1 {
+		t.Fatalf("a specialist remark by a bot must not count: %+v", r.Invalid)
+	}
+	if _, err := (&Task{}).Remark("specialist", "x"); err == nil {
+		t.Fatal("a remark needs a task with notes")
+	}
+}

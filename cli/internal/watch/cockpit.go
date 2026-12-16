@@ -147,6 +147,9 @@ func NextStep(t Task) string {
 	case notes.Verdict:
 		return "Client gives the verdict"
 	case notes.Blocked:
+		if t.Reason == "qa_not_deployed" {
+			return "QA gets the work (merge and deploy), then the Evaluator runs again"
+		}
 		if t.Reason != "" {
 			return "Specialist removes the block: " + t.Reason
 		}

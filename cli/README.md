@@ -404,6 +404,8 @@ hdf task move --fn specialist --prev ABC-15 ABC-31 planning   # new task after a
 hdf task show ABC-15                # state, HP, time in each state (America/Bogota),
                                     # the latest evaluation and its findings
 hdf task notes ABC-15               # every HDF note: DRIVE, reasons, evidence, findings
+hdf task remark --note "Production data done." ABC-15   # a note that keeps the state, also after closure
+hdf task move --fn specialist --reason reassigned ABC-15 ready   # executing -> ready: reassign it
 hdf task guard                      # exit 2 when no task is chosen (PreToolUse hook)
 ```
 
@@ -418,6 +420,17 @@ In the agent container `move` writes only as the container's role, which the
 entrypoint records in `/etc/hdf/role` (root-owned): emptying `HDF_AGENT_ROLE`
 does not let a generator write the evaluator's notes. Needs the tracker's
 token in the environment.
+
+`--needs-qa` goes only on the specialist's move to `ready`: the criteria are
+checked in QA. With `hdf agent run --handoff`, after the Generator ends, hdf
+waits until the Generator's pull request is merged into
+`repository.branches.qa` (a person merges it), then 5 minutes for the deploy,
+then until `environments.qa.url` answers; then it starts the Evaluator.
+Ctrl-C stops the wait and prints the command to start the Evaluator later. A
+deploy has no standard end signal, so the Evaluator also checks that QA shows
+the revision; when it does not, it moves the task to `blocked`
+(`qa_not_deployed`) instead of ending without a verdict, and its next run
+unblocks it.
 
 `--internal` goes only on the specialist's move to `ready`: the task has no
 client. It goes from `delivery` to `closure`; `verdict` is refused, and a

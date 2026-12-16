@@ -19,6 +19,8 @@ the agent of the project.
 | `only a person writes as specialist` | `hdf task move --fn specialist` with a bot token | export your own token ([New machine](new-machine.md), step 4) |
 | `no Plane token: set HDF_PLANE_TOKEN` (or your tracker's) | the shell has no token | start the terminal again after step 4 of [New machine](new-machine.md) |
 | `the hdf command is not in PATH` (Claude says it at session start) | the plugin runs, but `hdf` is not installed or not in `PATH` | [New machine](new-machine.md), step 2, then start Claude Code again |
+| `HDF plugins off for projects without HDF` (FIX) | the HDF plugins are enabled at user scope, so the HDF guard blocks merges and pushes in every project | `claude plugin disable <plugin> --scope user` for each one the line names; HDF projects enable them in `.claude/settings.json` |
+| `not enabled here: hdf, hdf-tools` | the project does not enable the HDF plugins | from the project folder: `claude plugin install <organization plugin>@<marketplace> --scope project`, or the organization's bootstrap skill; commit `.claude/settings.json` |
 | `hdf: command not found` in a Claude session | Claude Code started without the `PATH` | start Claude Code from a terminal with `~/.config/hdf/bin` in `PATH` |
 | `HDF_ENGINE: container engine "…": hdf supports docker` | the shell names an engine hdf has no entry for | unset `HDF_ENGINE`, or add the engine ([CLI reference](../cli/README.md#container-engine)) |
 | `no container engine in PATH` | no engine hdf supports is installed, or the terminal lacks its `PATH` | install one the message names, or start the terminal again |

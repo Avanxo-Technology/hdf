@@ -28,6 +28,10 @@ type fakeStack struct {
 	status []string
 	// onStart runs when a session starts (the agent's own moves).
 	onStart func(role string)
+	// branch is the clone's current branch; merged answers "is the PR
+	// merged into QA" (gh pr list ... length), one value per check.
+	branch string
+	merged []string
 }
 
 func (f *fakeStack) Up(_ context.Context, role string) error {
@@ -61,6 +65,12 @@ func (f *fakeStack) Compose(_ context.Context, role string, args ...string) (str
 		if !f.clean {
 			return " M index.html\n", nil
 		}
+	case strings.Contains(cmd, "branch --show-current"):
+		return f.branch + "\n", nil
+	case strings.Contains(cmd, "gh pr list"):
+		m := f.merged[0]
+		f.merged = f.merged[1:]
+		return m + "\n", nil
 	case strings.Contains(cmd, "hdf-status"):
 		s := f.status[0]
 		f.status = f.status[1:]
@@ -429,6 +439,108 @@ func TestAgentRunStreamsTheLog(t *testing.T) {
 func TestGeneratorPromptGivesTheReworkReason(t *testing.T) {
 	p := prompt("generator", "ABC-15")
 	if !strings.Contains(p, "hdf task move executing --reason criteria_failed") || !strings.Contains(p, "--reason review_changes") {
+		t.Fatalf("prompt: %s", p)
+	}
+}
+
+func TestAgentRunHandoffWaitsForQA(t *testing.T) {
+	ctx := context.Background()
+	toReadyQA := toReady
+	toReadyQA.NeedsQA = true
+	s, _ := taskIn(t, toPlanning, toReadyQA)
+	st := &fakeStack{clean: true, status: []string{"exit 0"}, branch: "feature/abc-15", merged: []string{"0", "0", "1"}}
+	st.onStart = func(role string) {
+		if role == "generator" {
+			move(t, s, toExecuting)
+		}
+	}
+	r, out := newTestRun(s, st, "generator")
+	r.Handoff = true
+	r.Setup.QABranches = []string{"development"}
+	r.Setup.QAOrigin = "https://qa.example.test"
+	asked := 0
+	r.QAGet = func(_ context.Context, url string) (int, error) {
+		asked++
+		if url != "https://qa.example.test" {
+			t.Fatalf("QA url %s", url)
+		}
+		if asked == 1 {
+			return 502, nil
+		}
+		return 401, nil // behind basic auth: QA answers
+	}
+	if err := r.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !st.has("gh", "pr", "list", "--head", "feature/abc-15", "--base", "development", "--state", "merged") {
+		t.Fatalf("calls: %v", st.calls)
+	}
+	if len(st.merged) != 0 || asked != 2 || strings.Join(st.ups, ",") != "generator,evaluator" {
+		t.Fatalf("merged left %v, QA asked %d, ups %v\n%s", st.merged, asked, st.ups, out)
+	}
+	for _, want := range []string{"ABC-15 needs QA: waiting for the pull request of feature/abc-15 to be merged into development", "merged into development; waiting 0s for the QA deploy", "Starting the evaluator."} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestAgentRunHandoffQAStops(t *testing.T) {
+	toReadyQA := toReady
+	toReadyQA.NeedsQA = true
+	for _, c := range []struct {
+		name  string
+		setup func(r *agentRun, st *fakeStack)
+		ctx   func() context.Context
+		want  string
+	}{
+		{"no QA branch", func(r *agentRun, st *fakeStack) { r.Setup.QAOrigin = "https://qa.example.test" }, context.Background, "repository.branches.qa does not name one branch"},
+		{"no QA url", func(r *agentRun, st *fakeStack) { r.Setup.QABranches = []string{"development"} }, context.Background, "no environments.qa.url"},
+		{"stopped", func(r *agentRun, st *fakeStack) {
+			r.Setup.QABranches, r.Setup.QAOrigin = []string{"development"}, "https://qa.example.test"
+			st.merged = []string{"0"}
+		}, func() context.Context { c, cancel := context.WithCancel(context.Background()); cancel(); return c }, "stopped waiting for the merge into development"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _ := taskIn(t, toPlanning, toReadyQA)
+			st := &fakeStack{clean: true, status: []string{"exit 0"}, branch: "feature/abc-15"}
+			st.onStart = func(role string) {
+				if role == "generator" {
+					move(t, s, toExecuting)
+				}
+			}
+			r, out := newTestRun(s, st, "generator")
+			r.Handoff = true
+			r.QAEvery = time.Hour
+			c.setup(r, st)
+			ctx := c.ctx()
+			// The generator starts with a live context; the wait sees ctx.
+			if _, err := r.start(context.Background(), "generator"); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.waitQA(ctx); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want %q\n%s", err, c.want, out)
+			}
+			if len(st.ups) != 1 {
+				t.Fatalf("the evaluator must not start: %v", st.ups)
+			}
+		})
+	}
+}
+
+func TestEvaluatorStartsOnBlockedFromEvaluating(t *testing.T) {
+	s, _ := taskIn(t, toPlanning, toReady, toExecuting, toEvaluating, notes.Request{To: notes.Blocked, Fn: "evaluator", Reason: "qa_not_deployed"})
+	l, err := s.Load(context.Background(), "ABC-15")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fits("evaluator", l.State); err != nil {
+		t.Fatal(err)
+	}
+	if err := fits("generator", l.State); err == nil {
+		t.Fatal("the generator does not start on a task blocked while evaluating")
+	}
+	if p := prompt("evaluator", "ABC-15"); !strings.Contains(p, "--reason qa_not_deployed") || !strings.Contains(p, "hdf task move evaluating.") {
 		t.Fatalf("prompt: %s", p)
 	}
 }

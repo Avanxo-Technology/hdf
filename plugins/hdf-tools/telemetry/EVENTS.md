@@ -39,6 +39,7 @@ is reported and not used.
 | `evidence` | optional | `evidence_ref` | PR URL, CI run URL or commit |
 | `prev` | on the first note of a task that replaces a rejected one | `previous_task_id` | the old ticket, e.g. `ABC-15` |
 | `internal` | optional, only on the specialist's note that enters `ready` | `internal_task` | `true`: an internal task with no client (below) |
+| `qa` | optional, only on the specialist's note that enters `ready` | none (plugin only) | `true`: the criteria are checked in QA; the handoff starts the Evaluator after the merge into the QA branch and the deploy |
 | `content` | on release events (below) | `content_id` | commit SHA of the exact evaluated and approved version |
 | `approval` | on `approval` | `approval_ref` | link to the approval in the protected control |
 | `approver` | optional, on `approval` | `approver_role` | `specialist` or `substitute` |
@@ -143,6 +144,20 @@ backlog -> planning -> ready -> executing -> evaluating -> awaiting_review -> in
 any state except closure/cancelled -> blocked -> the state it came from
 any state except closure          -> cancelled
 ```
+
+A note for people that keeps the state is `event=remark` (`from` and `to` =
+the current state, any function; `fn=specialist` only from a person). It
+corrects or adds to the record, also after `closure`: `hdf task remark
+--note "..." TICKET`. `hdf task show` and `hdf task notes` print it.
+
+When the person who executes a task is away, the specialist reassigns it:
+`hdf task move --fn specialist --reason reassigned TICKET ready`
+(`executing -> ready`, `state_change`, same attempt; the task keeps its
+`internal` and `qa` marks). Then `hdf agent run` starts from `ready`.
+
+When QA does not have the revision yet, the Evaluator does not record a
+verdict: it moves the task to `blocked` with reason `qa_not_deployed`. Its
+next run unblocks it (`blocked -> evaluating`, written by the evaluator).
 
 An internal task has no client: internal development, for example cleaning
 data or HDF infrastructure. The specialist marks it when it becomes ready:

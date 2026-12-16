@@ -221,6 +221,9 @@ func (s *Service) Show(ctx context.Context, ref string) error {
 	if l.State.Internal {
 		fmt.Fprintln(s.Out, "Internal task: no client verdict; from delivery it goes to closure.")
 	}
+	if l.State.NeedsQA {
+		fmt.Fprintln(s.Out, "Needs QA: the criteria are checked in the QA environment, after the work is merged into the QA branch and deployed.")
+	}
 	if n := len(l.State.Evaluations); n > 0 && l.State.Result != "" {
 		e := l.State.Evaluations[n-1]
 		fmt.Fprintf(s.Out, "Evaluation: %s (attempt %d, evidence %s, %s by %s).\n",
@@ -237,6 +240,9 @@ func (s *Service) Show(ctx context.Context, ref string) error {
 	}
 	for _, e := range l.State.Releases {
 		fmt.Fprintf(s.Out, "Release: %s %s by %s\n", e.Type, e.At.In(tz).Format("2006-01-02 15:04"), e.Author)
+	}
+	for _, e := range l.State.Remarks {
+		fmt.Fprintf(s.Out, "Remark (%s, %s by %s):\n%s\n", e.Fn, e.At.In(tz).Format("2006-01-02 15:04"), orDash(e.Author), indent(e.Text))
 	}
 	if len(l.State.Events) > 0 {
 		fmt.Fprintf(s.Out, "\nTimes (%s):\n", tz)
@@ -412,6 +418,38 @@ func (s *Service) move(ctx context.Context, l Loaded, r notes.Request, text stri
 	return nil
 }
 
+// Remark writes a note for people that keeps the task's state
+// (event=remark): a correction or an addition, also after closure. hdf task
+// show and hdf task notes print it.
+func (s *Service) Remark(ctx context.Context, ref, fn, text string) error {
+	l, err := s.Load(ctx, ref)
+	if err != nil {
+		return err
+	}
+	e, err := l.State.Remark(fn, text)
+	if err != nil {
+		return fmt.Errorf("%s: %w", l.Task.Ticket, err)
+	}
+	if fn == "specialist" {
+		id, err := s.Tracker.Whoami(ctx)
+		if err != nil {
+			return fmt.Errorf("%s: cannot check who writes the note: %w", l.Task.Ticket, err)
+		}
+		if id.Kind != tracker.Human {
+			return fmt.Errorf("%s: only a person writes as specialist; this token belongs to a %s", l.Task.Ticket, id.Kind)
+		}
+	}
+	body, err := notes.Format(e, text)
+	if err != nil {
+		return err
+	}
+	if err := s.Tracker.AddNote(ctx, l.Task, body); err != nil {
+		return err
+	}
+	fmt.Fprintf(s.Out, "%s: remark added (%s, state %s).\n", l.Task.Ticket, fn, e.To)
+	return nil
+}
+
 func (s *Service) currentFile() string {
 	return filepath.Join(s.StateDir, safeDir(s.Profile.ProjectID), "current")
 }
@@ -442,9 +480,9 @@ func (s *Service) Use(ctx context.Context, ref string) error {
 var ErrNoCurrent = errors.New("no current task: choose one with `hdf task use <ticket>`")
 
 // Current returns the current ticket of this machine or container.
-// Remark writes an internal note for people on a task, outside the HDF
+// PlainNote writes an internal note for people on a task, outside the HDF
 // telemetry (no marker): e.g. a recorded exception.
-func (s *Service) Remark(ctx context.Context, ref, text string) error {
+func (s *Service) PlainNote(ctx context.Context, ref, text string) error {
 	t, err := s.Tracker.Find(ctx, ref)
 	if err != nil {
 		return err

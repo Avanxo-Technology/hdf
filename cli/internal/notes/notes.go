@@ -18,6 +18,14 @@ const Marker = "hdf:v1"
 // evaluation. It does not change the state.
 const Attempt = "attempt"
 
+// Remark is the event of a note for people that keeps the state, e.g. a
+// correction after closure.
+const Remark = "remark"
+
+// Reassigned is the reason of executing -> ready: the specialist gives the
+// task to another person because the one who executed it is away.
+const Reassigned = "reassigned"
+
 // Results are the evaluation results an attempt note can carry.
 var Results = []string{"pass", "fail"}
 
@@ -61,7 +69,7 @@ var flow = map[string][]string{
 	Backlog:            {Planning},
 	Planning:           {Ready},
 	Ready:              {Executing},
-	Executing:          {Evaluating},
+	Executing:          {Evaluating, Ready}, // ready: the specialist reassigns it (--reason reassigned)
 	Evaluating:         {Executing, AwaitingReview},
 	AwaitingReview:     {InternalAcceptance},
 	InternalAcceptance: {Executing, Delivery},
@@ -116,6 +124,11 @@ type Event struct {
 	// internal development. It goes from delivery to closure, without a
 	// client verdict. Only the specialist sets it.
 	Internal bool
+	// NeedsQA marks, on the note that enters ready, a task whose criteria are
+	// checked in the QA environment: the handoff starts the Evaluator only
+	// after the work is merged into the QA branch and deployed. Only the
+	// specialist sets it.
+	NeedsQA bool
 	// Text is what the note says for people, after the marker line (and after
 	// the result line of an attempt): e.g. the Evaluator's findings.
 	Text string
@@ -146,6 +159,9 @@ func Format(e Event, text string) (string, error) {
 	}
 	if e.Internal {
 		pairs = append(pairs, [2]string{"internal", "true"})
+	}
+	if e.NeedsQA {
+		pairs = append(pairs, [2]string{"qa", "true"})
 	}
 	for _, p := range [][2]string{{"drive", e.Drive}, {"reason", e.Reason}, {"evidence", e.Evidence},
 		{"prev", e.Previous}, {"content", e.Content}, {"approval", e.Approval}, {"approver", e.Approver},
@@ -245,6 +261,11 @@ func Parse(body string) (e Event, ok bool, err error) {
 				return e, true, fmt.Errorf("bad internal %q (only internal=true is written)", v)
 			}
 			e.Internal = true
+		case "qa":
+			if v != "true" {
+				return e, true, fmt.Errorf("bad qa %q (only qa=true is written)", v)
+			}
+			e.NeedsQA = true
 		default:
 			return e, true, fmt.Errorf("unknown key %s", k)
 		}
@@ -319,6 +340,12 @@ type Task struct {
 	// Internal is true when the specialist marked the task internal as it
 	// entered ready: it has no client verdict.
 	Internal bool
+	// NeedsQA is true when the specialist marked, as the task entered ready,
+	// that its criteria are checked in QA.
+	NeedsQA bool
+	// Remarks are notes for people that keep the state (event=remark), e.g.
+	// a correction after closure, in time order.
+	Remarks []Event
 }
 
 // Replay applies the notes in time order. A note that does not follow the
@@ -335,6 +362,14 @@ func Replay(events []Event) Task {
 			}
 			t.Evaluations = append(t.Evaluations, e)
 			t.Result = e.Result
+			continue
+		}
+		if e.Type == Remark {
+			if err := t.checkRemark(e); err != nil {
+				t.Invalid = append(t.Invalid, fmt.Sprintf("note %s (%s): %v", e.NoteID, e.At.Format(time.RFC3339), err))
+				continue
+			}
+			t.Remarks = append(t.Remarks, e)
 			continue
 		}
 		if contains(Releases, e.Type) {
@@ -372,8 +407,11 @@ func (t *Task) check(e Event) error {
 	if e.Previous != "" && e.Type != "start" {
 		return fmt.Errorf("prev goes only on the first note of a task")
 	}
-	if err := checkInternal(e.Internal, e.To, e.Fn); err != nil {
+	if err := checkMarks(e.Internal || e.NeedsQA, e.From, e.To, e.Fn); err != nil {
 		return err
+	}
+	if e.From == Executing && e.To == Ready && e.Reason != Reassigned {
+		return fmt.Errorf("executing -> ready is a reassignment: it needs reason=%s", Reassigned)
 	}
 	if want := t.nextAttempt(e.From, e.To); e.Attempt != want {
 		return fmt.Errorf("attempt=%d, expected %d", e.Attempt, want)
@@ -396,8 +434,9 @@ func (t *Task) apply(e Event) {
 	if e.Previous != "" {
 		t.Previous = e.Previous
 	}
-	if e.To == Ready {
+	if e.To == Ready && e.From != Executing { // a reassignment keeps the marks
 		t.Internal = e.Internal
+		t.NeedsQA = e.NeedsQA
 	}
 	t.Events = append(t.Events, e)
 }
@@ -466,19 +505,25 @@ type Request struct {
 	Previous string
 	// Internal marks a task with no client, on the move to ready.
 	Internal bool
+	// NeedsQA marks a task whose criteria are checked in QA, on the move to
+	// ready.
+	NeedsQA bool
 }
 
-// checkInternal: internal=true goes only on the specialist's note that
-// enters ready.
-func checkInternal(internal bool, to, fn string) error {
-	if !internal {
+// checkMarks: internal=true and qa=true go only on the specialist's note
+// that enters ready from planning. A reassignment keeps the marks it had.
+func checkMarks(marked bool, from, to, fn string) error {
+	if !marked {
 		return nil
 	}
 	if to != Ready {
-		return fmt.Errorf("internal goes only on the note that enters ready (the task is planned as internal)")
+		return fmt.Errorf("internal and qa go only on the note that enters ready (they are planned)")
 	}
 	if fn != "specialist" {
-		return fmt.Errorf("only the specialist marks a task internal, not %s", fn)
+		return fmt.Errorf("only the specialist marks a task internal or needing QA, not %s", fn)
+	}
+	if from == Executing {
+		return fmt.Errorf("a reassignment keeps the task's marks: it cannot set internal or qa")
 	}
 	return nil
 }
@@ -527,8 +572,11 @@ func (t *Task) Next(r Request, requireHP bool) (Event, error) {
 	if r.Previous != "" && t.State != "" {
 		return Event{}, fmt.Errorf("--prev goes only on the first note of a task")
 	}
-	if err := checkInternal(r.Internal, r.To, r.Fn); err != nil {
+	if err := checkMarks(r.Internal || r.NeedsQA, t.State, r.To, r.Fn); err != nil {
 		return Event{}, err
+	}
+	if t.State == Executing && r.To == Ready && r.Reason != Reassigned {
+		return Event{}, fmt.Errorf("executing -> ready reassigns the task (the person who executed it is away): give --reason %s", Reassigned)
 	}
 	if hp == t.HP {
 		hp = 0 // only record HP when they are set or change
@@ -545,6 +593,7 @@ func (t *Task) Next(r Request, requireHP bool) (Event, error) {
 		Evidence: r.Evidence,
 		Previous: r.Previous,
 		Internal: r.Internal,
+		NeedsQA:  r.NeedsQA,
 	}
 	e.Rework = e.Type == "rejection"
 	return e, nil
@@ -624,6 +673,39 @@ func (t *Task) checkAttempt(e Event) error {
 	}
 	if !contains(Results, e.Result) {
 		return fmt.Errorf("result must be one of %s", strings.Join(Results, ", "))
+	}
+	return nil
+}
+
+// Remark builds a note for people that keeps the state: a correction or an
+// addition, also after closure. It needs text.
+func (t *Task) Remark(fn, text string) (Event, error) {
+	if !contains(Functions, fn) {
+		return Event{}, fmt.Errorf("unknown function %q; functions: %s", fn, strings.Join(Functions, ", "))
+	}
+	if strings.TrimSpace(text) == "" {
+		return Event{}, fmt.Errorf("a remark needs text: --note")
+	}
+	a := t.Attempt
+	if a == 0 {
+		a = 1
+	}
+	e := Event{Type: Remark, From: t.State, To: t.State, Fn: fn, Attempt: a, Text: text}
+	if t.State == "" {
+		return Event{}, fmt.Errorf("the task has no HDF state yet: a remark goes on a task with notes")
+	}
+	return e, nil
+}
+
+func (t *Task) checkRemark(e Event) error {
+	if e.Fn == "specialist" && e.AuthorKind != "human" {
+		return fmt.Errorf("fn=specialist needs a note written by a person, not by %s", orUnknown(e.AuthorKind))
+	}
+	if t.State == "" || e.From != t.State || e.To != t.State {
+		return fmt.Errorf("a remark keeps the state (from and to = %s)", stateName(t.State))
+	}
+	if e.Text == "" {
+		return fmt.Errorf("a remark has no text")
 	}
 	return nil
 }

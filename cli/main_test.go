@@ -287,3 +287,13 @@ func TestRole(t *testing.T) {
 		t.Fatalf("container: %v", err)
 	}
 }
+
+func TestTaskHelp(t *testing.T) {
+	var out, errOut bytes.Buffer
+	for _, a := range []string{"--help", "-h", "help"} {
+		out.Reset()
+		if n, err := runTask(context.Background(), []string{a}, &out, &errOut); n != 0 || err != nil || !strings.Contains(out.String(), "remark") {
+			t.Fatalf("%s: %d %v %q", a, n, err, out.String())
+		}
+	}
+}

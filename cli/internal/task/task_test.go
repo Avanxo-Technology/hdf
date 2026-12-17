@@ -413,3 +413,84 @@ func TestRemarkAndNeedsQA(t *testing.T) {
 		t.Fatalf("notes:\n%s", out)
 	}
 }
+
+// toAcceptance moves ABC-15 to internal_acceptance through a pass.
+func toAcceptance(t *testing.T, s *Service) {
+	t.Helper()
+	ctx := context.Background()
+	for _, r := range []notes.Request{
+		{To: "planning", Fn: "specialist"},
+		{To: "ready", Fn: "specialist", HP: 3, Drive: "D2,R3,I2,V2,E2"},
+		{To: "executing", Fn: "generator"},
+		{To: "evaluating", Fn: "evaluator", Evidence: "https://github.com/o/r/pull/1"},
+	} {
+		if err := s.Move(ctx, "ABC-15", r, ""); err != nil {
+			t.Fatalf("move to %s: %v", r.To, err)
+		}
+	}
+	if err := s.Verdict(ctx, "ABC-15", "pass", "https://github.com/o/r/pull/1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Move(ctx, "ABC-15", notes.Request{To: "internal_acceptance", Fn: "specialist"}, ""); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeliveryNeedsDeployment(t *testing.T) {
+	ctx := context.Background()
+	s, f, out := setup(t)
+	s.Profile.DeliveryNeedsDeployment = true
+	f.Items[0].Description = "Change the title.\n\n## Release steps\n1. Merge the release PR.\n2. Purge the cache.\n\n## Criteria\n- title"
+	toAcceptance(t, s)
+	err := s.Move(ctx, "ABC-15", notes.Request{To: "delivery", Fn: "specialist"}, "")
+	for _, want := range []string{"attempt 1 has no deployment note", "Release steps of the plan:", "  2. Purge the cache.", "hdf task release --event deployment", "--reason no_release ABC-15 delivery"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("lacks %q: %v", want, err)
+		}
+	}
+	if err != nil && strings.Contains(err.Error(), "- title") {
+		t.Fatalf("the criteria are not release steps: %v", err)
+	}
+	if err := s.Release(ctx, "ABC-15", notes.Event{Type: "deployment", Content: "3f2a9c1"}, ""); err == nil {
+		t.Fatal("a deployment needs evidence")
+	}
+	if err := s.Release(ctx, "ABC-15", notes.Event{Type: "deployment", Content: "3f2a9c1", Evidence: "https://example.test/deploys/7"}, "Purge done."); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "ABC-15: deployment recorded (state internal_acceptance, attempt 1).") {
+		t.Fatalf("out:\n%s", out)
+	}
+	if err := s.Move(ctx, "ABC-15", notes.Request{To: "delivery", Fn: "specialist"}, ""); err != nil {
+		t.Fatalf("delivery after the deployment: %v", err)
+	}
+	out.Reset()
+	if err := s.Show(ctx, "ABC-15"); err != nil || !strings.Contains(out.String(), "Release: deployment") {
+		t.Fatalf("show: %v\n%s", err, out)
+	}
+
+	s2, f2, _ := setup(t)
+	s2.Profile.DeliveryNeedsDeployment = true
+	toAcceptance(t, s2)
+	if err := s2.Move(ctx, "ABC-15", notes.Request{To: "delivery", Fn: "specialist", Reason: notes.NoRelease}, ""); err != nil {
+		t.Fatalf("nothing to deploy: %v", err)
+	}
+	f2.Me.Kind = tracker.Bot
+	if err := s2.Release(ctx, "ABC-15", notes.Event{Type: "deployment", Content: "3f2a9c1", Evidence: "https://example.test/d/1"}, ""); err == nil || !strings.Contains(err.Error(), "only a person") {
+		t.Fatalf("a bot token writes no release note: %v", err)
+	}
+
+	s3, _, _ := setup(t)
+	toAcceptance(t, s3)
+	if err := s3.Move(ctx, "ABC-15", notes.Request{To: "delivery", Fn: "specialist"}, ""); err != nil {
+		t.Fatalf("without workflow.delivery_needs_deployment delivery needs no deployment: %v", err)
+	}
+	if err := s3.Move(ctx, "ABC-15", notes.Request{To: "closure", Fn: "specialist", Internal: true, Reason: "no_client"}, ""); err == nil || !strings.Contains(err.Error(), "--note") {
+		t.Fatalf("a late internal mark needs a note: %v", err)
+	}
+	if err := s3.Move(ctx, "ABC-15", notes.Request{To: "closure", Fn: "specialist", Internal: true, Reason: "no_client"}, "Internal tool."); err != nil {
+		t.Fatal(err)
+	}
+	if l, _ := s3.Load(ctx, "ABC-15"); l.State.State != "closure" || !l.State.Internal {
+		t.Fatalf("closed as internal: %+v", l.State)
+	}
+}

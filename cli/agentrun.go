@@ -80,6 +80,9 @@ type agentRun struct {
 	QAEvery  time.Duration
 	QASettle time.Duration
 	QAGet    func(ctx context.Context, url string) (int, error)
+	// SkipQACheck starts the Evaluator although it cannot open QA from its
+	// container; it then blocks the task with qa_no_access.
+	SkipQACheck bool
 }
 
 func newAgentRun(dir, ticket, role string, handoff bool, out io.Writer, st agentStack) (*agentRun, error) {
@@ -162,6 +165,58 @@ func (r *agentRun) Run(ctx context.Context) error {
 	r.say("the generator ended; %s is in %s. Starting the evaluator.", r.Ticket, stateText(l.State))
 	_, err = r.start(ctx, "evaluator")
 	return err
+}
+
+// qaCheckScript asks the QA origin from the agent container, behind the
+// agent's firewall, with QA_BASIC_AUTH when agent.env has it. The password
+// goes to curl on stdin, not as an argument. It prints "none" without a QA
+// origin, else "auth CODE" or "noauth CODE" (000: no answer).
+const qaCheckScript = `o="${HDF_QA_ORIGIN:-}"
+[ -n "$o" ] || { echo none; exit 0; }
+if [ -n "${QA_BASIC_AUTH:-}" ]; then
+  printf 'user = "%s"\n' "$(printf '%s' "$QA_BASIC_AUTH" | sed 's/[\\"]/\\&/g')" |
+    curl -K - -s -o /dev/null -w 'auth %{http_code}' --max-time 15 "$o"
+else
+  curl -s -o /dev/null -w 'noauth %{http_code}' --max-time 15 "$o"
+fi
+exit 0`
+
+// checkQA tells whether the Evaluator can open QA from its container, so a
+// run is not spent finding out. It says what to fix when it cannot.
+func (r *agentRun) checkQA(ctx context.Context, role string, needsQA bool) error {
+	if r.Setup.QAOrigin == "" {
+		if needsQA {
+			return fmt.Errorf("%s needs QA, but the profile has no environments.qa.url", r.Ticket)
+		}
+		return nil
+	}
+	out, err := r.Stack.Compose(ctx, role, "exec", "-T", "-u", "agente", "agent", "sh", "-c", qaCheckScript)
+	if err != nil {
+		return fmt.Errorf("cannot check QA from the agent container: %w", err)
+	}
+	f := strings.Fields(out)
+	if len(f) == 1 && f[0] == "none" {
+		return fmt.Errorf("the agent container has no HDF_QA_ORIGIN (the profile's QA is %s): run hdf project init, then hdf agent run again", r.Setup.QAOrigin)
+	}
+	if len(f) != 2 {
+		return fmt.Errorf("cannot check QA from the agent container: unexpected answer %q", strings.TrimSpace(out))
+	}
+	auth := f[0] == "auth"
+	code, _ := strconv.Atoi(f[1])
+	switch {
+	case code == 0:
+		return fmt.Errorf("the agent cannot open QA (%s) from its container: no answer. Check that QA is up and that its host is in the agent's firewall (hdf project init writes the profile's hosts)", r.Setup.QAOrigin)
+	case (code == 401 || code == 403) && auth:
+		return fmt.Errorf("QA (%s) refuses QA_BASIC_AUTH (status %d): check user:password in agent.env (docs/keys.md)", r.Setup.QAOrigin, code)
+	case code == 401:
+		return fmt.Errorf("QA (%s) asks for basic auth (status 401): add QA_BASIC_AUTH=user:password to agent.env (docs/keys.md)", r.Setup.QAOrigin)
+	case code == 403:
+		return fmt.Errorf("QA (%s) refuses the agent (status 403)", r.Setup.QAOrigin)
+	case code >= 500:
+		return fmt.Errorf("QA (%s) answers status %d: it is not up", r.Setup.QAOrigin, code)
+	}
+	r.say("QA (%s) answers the agent (status %d).", r.Setup.QAOrigin, code)
+	return nil
 }
 
 // qaSettle is how long the handoff waits for the QA deploy after the merge.
@@ -281,6 +336,15 @@ func (r *agentRun) start(ctx context.Context, role string) (string, error) {
 	}
 	if want := role + " " + role; strings.TrimSpace(got) != want {
 		return "", fmt.Errorf("the agent container runs with HDF_AGENT_ROLE and /etc/hdf/role %q, not %s: run hdf agent down, then try again", strings.TrimSpace(got), role)
+	}
+	if role == "evaluator" {
+		if err := r.checkQA(ctx, role, l.State.NeedsQA); err != nil {
+			if !r.SkipQACheck {
+				return "", fmt.Errorf("%w\nThe evaluator does not start. Fix it and run again, or run with --skip-qa-check: the evaluator then blocks the task with qa_no_access for the criteria it cannot check in QA", err)
+			}
+			r.say("warning: %v", err)
+			r.say("--skip-qa-check: the evaluator starts; it blocks the task with qa_no_access for the criteria it cannot check in QA")
+		}
 	}
 	if err := r.updateClone(ctx, role); err != nil {
 		return "", err
@@ -479,6 +543,7 @@ func prompt(role, ticket string) string {
    When it is in blocked (from evaluating), check whether what blocked it is solved; if it is, record the unblock: hdf task move evaluating. If it is not, say what is still missing and stop.
 3. Check the delivered revision against the protected criteria, read-only, as the HDF Evaluator rules say.
    When a criterion is checked in QA and QA does not have the revision yet (not merged into the QA branch, or not deployed), do not record a verdict: hdf task move blocked --reason qa_not_deployed --note "<what QA shows and what it should show>". Then stop.
+   When you cannot open QA at all (it refuses you or does not answer), do not record a verdict: hdf task move blocked --reason qa_no_access --note "<what you tried, what QA answered, and the result of each criterion you could check>". A person then checks the QA criteria. Then stop.
 4. Record the result: hdf task verdict --result pass|fail --evidence <URL checked> --note "<each criterion: expected, observed, result>".
 When you cannot evaluate, say why and stop. Then stop.`, ticket)
 	}

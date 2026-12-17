@@ -32,6 +32,8 @@ type fakeStack struct {
 	// merged into QA" (gh pr list ... length), one value per check.
 	branch string
 	merged []string
+	// qa answers the QA check from the container ("noauth 200" when empty).
+	qa string
 }
 
 func (f *fakeStack) Up(_ context.Context, role string) error {
@@ -47,6 +49,11 @@ func (f *fakeStack) Compose(_ context.Context, role string, args ...string) (str
 		return "", errors.New("service agent is not running")
 	}
 	switch {
+	case strings.Contains(cmd, "HDF_QA_ORIGIN"):
+		if f.qa == "" {
+			return "noauth 200", nil
+		}
+		return f.qa + "\n", nil
 	case strings.Contains(cmd, "*.status"):
 		return f.running, nil
 	case strings.HasSuffix(cmd, "cat /etc/hdf/role"):
@@ -541,6 +548,68 @@ func TestEvaluatorStartsOnBlockedFromEvaluating(t *testing.T) {
 		t.Fatal("the generator does not start on a task blocked while evaluating")
 	}
 	if p := prompt("evaluator", "ABC-15"); !strings.Contains(p, "--reason qa_not_deployed") || !strings.Contains(p, "hdf task move evaluating.") {
+		t.Fatalf("prompt: %s", p)
+	}
+}
+
+func TestEvaluatorChecksQAAccess(t *testing.T) {
+	for _, c := range []struct {
+		name, qa string
+		skip     bool
+		want     string // in the error; "" when the evaluator starts
+		out      string
+	}{
+		{"QA answers", "noauth 200", false, "", "QA (https://qa.example.test) answers the agent (status 200)."},
+		{"behind basic auth, signed in", "auth 200", false, "", "answers the agent"},
+		{"no answer", "noauth 000", false, "no answer. Check that QA is up and that its host is in the agent's firewall", ""},
+		{"needs basic auth", "noauth 401", false, "add QA_BASIC_AUTH=user:password to agent.env", ""},
+		{"wrong password", "auth 401", false, "refuses QA_BASIC_AUTH (status 401)", ""},
+		{"QA down", "noauth 502", false, "answers status 502: it is not up", ""},
+		{"container without origin", "none", false, "no HDF_QA_ORIGIN", ""},
+		{"skipped", "noauth 000", true, "", "it blocks the task with qa_no_access"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _ := taskIn(t, toPlanning, toReady, toExecuting)
+			st := &fakeStack{clean: true, qa: c.qa}
+			r, out := newTestRun(s, st, "evaluator")
+			r.Setup.QAOrigin = "https://qa.example.test"
+			r.SkipQACheck = c.skip
+			err := r.Run(context.Background())
+			started := st.has("HDF Evaluator for task ABC-15")
+			if c.want != "" {
+				if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "--skip-qa-check") || started {
+					t.Fatalf("err %v, started %v", err, started)
+				}
+				return
+			}
+			if err != nil || !started || !strings.Contains(out.String(), c.out) {
+				t.Fatalf("err %v, started %v\n%s", err, started, out)
+			}
+			if !st.has("exec", "-T", "-u", "agente", "agent", "sh", "-c") {
+				t.Fatalf("calls: %v", st.calls)
+			}
+		})
+	}
+}
+
+func TestEvaluatorQACheckWithoutQA(t *testing.T) {
+	s, _ := taskIn(t, toPlanning, toReady, toExecuting)
+	st := &fakeStack{clean: true, qa: "noauth 000"}
+	r, _ := newTestRun(s, st, "evaluator")
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatalf("a project without QA does not check it: %v", err)
+	}
+	if st.has("HDF_QA_ORIGIN") {
+		t.Fatal("checked QA without environments.qa.url")
+	}
+	toReadyQA := toReady
+	toReadyQA.NeedsQA = true
+	s, _ = taskIn(t, toPlanning, toReadyQA, toExecuting)
+	r, _ = newTestRun(s, &fakeStack{clean: true}, "evaluator")
+	if err := r.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "no environments.qa.url") {
+		t.Fatalf("a task that needs QA without a QA url: %v", err)
+	}
+	if p := prompt("evaluator", "ABC-15"); !strings.Contains(p, "--reason qa_no_access") {
 		t.Fatalf("prompt: %s", p)
 	}
 }

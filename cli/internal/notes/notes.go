@@ -26,6 +26,11 @@ const Remark = "remark"
 // task to another person because the one who executed it is away.
 const Reassigned = "reassigned"
 
+// NoRelease is the reason of a move to delivery with nothing to deploy, when
+// the profile asks for a deployment note first
+// (workflow.delivery_needs_deployment).
+const NoRelease = "no_release"
+
 // Results are the evaluation results an attempt note can carry.
 var Results = []string{"pass", "fail"}
 
@@ -397,7 +402,7 @@ func (t *Task) check(e Event) error {
 		return fmt.Errorf("from=%s but the task is in %q", e.From, t.State)
 	}
 	if !legacy(e) {
-		if err := t.allowed(e.To); err != nil {
+		if err := t.allowed(e.To, e.Internal); err != nil {
 			return err
 		}
 	}
@@ -407,7 +412,7 @@ func (t *Task) check(e Event) error {
 	if e.Previous != "" && e.Type != "start" {
 		return fmt.Errorf("prev goes only on the first note of a task")
 	}
-	if err := checkMarks(e.Internal || e.NeedsQA, e.From, e.To, e.Fn); err != nil {
+	if err := checkMarks(e.Internal, e.NeedsQA, e.From, e.To, e.Fn, e.Reason); err != nil {
 		return err
 	}
 	if e.From == Executing && e.To == Ready && e.Reason != Reassigned {
@@ -438,6 +443,9 @@ func (t *Task) apply(e Event) {
 		t.Internal = e.Internal
 		t.NeedsQA = e.NeedsQA
 	}
+	if e.To == Closure && e.Internal { // marked internal late, at delivery
+		t.Internal = true
+	}
 	t.Events = append(t.Events, e)
 }
 
@@ -451,8 +459,9 @@ func legacy(e Event) bool {
 		(e.From == Verdict && e.To == Executing)
 }
 
-// allowed reports whether the task may move to the given state.
-func (t *Task) allowed(to string) error {
+// allowed reports whether the task may move to the given state. internal is
+// the internal mark of the move itself (delivery -> closure can set it).
+func (t *Task) allowed(to string, internal bool) error {
 	from := t.State
 	switch {
 	case from == Closure || from == Cancelled:
@@ -471,8 +480,8 @@ func (t *Task) allowed(to string) error {
 		return nil
 	case from == Delivery && to == Verdict && t.Internal:
 		return fmt.Errorf("an internal task has no client verdict: from delivery it goes to closure")
-	case from == Delivery && to == Closure && !t.Internal:
-		return fmt.Errorf("a client task gets the client's verdict first: move it to verdict (a task is internal only when the specialist marks it at ready with --internal)")
+	case from == Delivery && to == Closure && !t.Internal && !internal:
+		return fmt.Errorf("a client task gets the client's verdict first: move it to verdict. A task with no client goes to closure with --internal --reason <why> and a --note")
 	case from == Evaluating && to == AwaitingReview && t.Result != "pass":
 		return fmt.Errorf("a task waits for review only after a passing evaluation (hdf task verdict --result pass)")
 	case contains(flow[from], to):
@@ -510,14 +519,25 @@ type Request struct {
 	NeedsQA bool
 }
 
-// checkMarks: internal=true and qa=true go only on the specialist's note
-// that enters ready from planning. A reassignment keeps the marks it had.
-func checkMarks(marked bool, from, to, fn string) error {
-	if !marked {
+// checkMarks: internal=true and qa=true go on the specialist's note that
+// enters ready from planning. A reassignment keeps the marks it had. A task
+// found to have no client after the plan is marked internal on delivery ->
+// closure, with a reason.
+func checkMarks(internal, qa bool, from, to, fn, reason string) error {
+	if !internal && !qa {
+		return nil
+	}
+	if from == Delivery && to == Closure && !qa {
+		if fn != "specialist" {
+			return fmt.Errorf("only the specialist marks a task internal, not %s", fn)
+		}
+		if reason == "" {
+			return fmt.Errorf("a task marked internal at delivery needs a reason: why it has no client verdict")
+		}
 		return nil
 	}
 	if to != Ready {
-		return fmt.Errorf("internal and qa go only on the note that enters ready (they are planned)")
+		return fmt.Errorf("internal and qa go on the note that enters ready (they are planned); internal can also go on delivery -> closure, with a reason")
 	}
 	if fn != "specialist" {
 		return fmt.Errorf("only the specialist marks a task internal or needing QA, not %s", fn)
@@ -537,7 +557,7 @@ func (t *Task) Next(r Request, requireHP bool) (Event, error) {
 	if !contains(Functions, r.Fn) {
 		return Event{}, fmt.Errorf("unknown function %q; functions: %s", r.Fn, strings.Join(Functions, ", "))
 	}
-	if err := t.allowed(r.To); err != nil {
+	if err := t.allowed(r.To, r.Internal); err != nil {
 		return Event{}, err
 	}
 	if !contains(writers[r.To], r.Fn) {
@@ -572,7 +592,7 @@ func (t *Task) Next(r Request, requireHP bool) (Event, error) {
 	if r.Previous != "" && t.State != "" {
 		return Event{}, fmt.Errorf("--prev goes only on the first note of a task")
 	}
-	if err := checkMarks(r.Internal || r.NeedsQA, t.State, r.To, r.Fn); err != nil {
+	if err := checkMarks(r.Internal, r.NeedsQA, t.State, r.To, r.Fn, r.Reason); err != nil {
 		return Event{}, err
 	}
 	if t.State == Executing && r.To == Ready && r.Reason != Reassigned {
@@ -708,6 +728,33 @@ func (t *Task) checkRemark(e Event) error {
 		return fmt.Errorf("a remark has no text")
 	}
 	return nil
+}
+
+// Release builds a release note (approval, integration, deployment, ...): the
+// specialist copies into the task the reference of the protected control or
+// mechanism. It keeps the state. e carries the type and the fields.
+func (t *Task) Release(e Event) (Event, error) {
+	if !contains(Releases, e.Type) {
+		return Event{}, fmt.Errorf("unknown release event %q; events: %s", e.Type, strings.Join(Releases, ", "))
+	}
+	e.From, e.To, e.Fn, e.Attempt = t.State, t.State, "specialist", t.Attempt
+	c := e
+	c.AuthorKind = "human" // the service checks the writer
+	if err := t.checkRelease(c); err != nil {
+		return Event{}, err
+	}
+	return e, nil
+}
+
+// Deployed reports whether a deployment note was recorded in the current
+// attempt.
+func (t *Task) Deployed() bool {
+	for _, e := range t.Releases {
+		if e.Type == "deployment" && e.Attempt == t.Attempt {
+			return true
+		}
+	}
+	return false
 }
 
 // checkRelease validates a release event against the task. The record of

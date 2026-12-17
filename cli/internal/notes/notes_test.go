@@ -540,3 +540,74 @@ func TestRemark(t *testing.T) {
 		t.Fatal("a remark needs a task with notes")
 	}
 }
+
+func TestInternalAtDelivery(t *testing.T) {
+	inDelivery := toVerdict()[:len(toVerdict())-1]
+	task := Replay(inDelivery)
+	if task.State != Delivery || task.Internal {
+		t.Fatalf("setup: %s %v", task.State, task.Internal)
+	}
+	for _, c := range []struct {
+		r    Request
+		want string
+	}{
+		{Request{To: Closure, Fn: "specialist", Internal: true}, "needs a reason"},
+		{Request{To: Closure, Fn: "specialist", Internal: true, NeedsQA: true, Reason: "no_client"}, "go on the note that enters ready"},
+		{Request{To: Verdict, Fn: "specialist", Internal: true, Reason: "no_client"}, "go on the note that enters ready"},
+	} {
+		if _, err := task.Next(c.r, true); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%+v: %v", c.r, err)
+		}
+	}
+	e, err := task.Next(Request{To: Closure, Fn: "specialist", Internal: true, Reason: "no_client"}, true)
+	if err != nil || !e.Internal || e.Type != "end" {
+		t.Fatalf("internal at delivery: %+v %v", e, err)
+	}
+	body, err := Format(e, "Internal tool: no client gives a verdict.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, _, err := Parse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.NoteID, parsed.AuthorKind, parsed.At = "20", "human", time.Unix(20, 0)
+	got := Replay(append(inDelivery, parsed))
+	if got.State != Closure || !got.Internal || len(got.Invalid) != 0 {
+		t.Fatalf("replay: %s %v %v", got.State, got.Internal, got.Invalid)
+	}
+	parsed.Reason = ""
+	if r := Replay(append(inDelivery, parsed)); r.State != Delivery || len(r.Invalid) != 1 {
+		t.Fatalf("a late internal note without a reason must not replay: %s %v", r.State, r.Invalid)
+	}
+}
+
+func TestReleaseNote(t *testing.T) {
+	task := Replay(toVerdict()[:len(toVerdict())-1]) // in delivery, attempt 1
+	if task.Deployed() {
+		t.Fatal("no deployment yet")
+	}
+	if _, err := task.Release(Event{Type: "deploy"}); err == nil {
+		t.Fatal("unknown release event")
+	}
+	if _, err := task.Release(Event{Type: "deployment", Content: "3f2a9c1"}); err == nil || !strings.Contains(err.Error(), "needs evidence") {
+		t.Fatalf("a deployment needs evidence: %v", err)
+	}
+	e, err := task.Release(Event{Type: "deployment", Content: "3f2a9c1", Evidence: "https://example.test/deploys/7"})
+	if err != nil || e.Fn != "specialist" || e.From != Delivery || e.To != Delivery || e.Attempt != task.Attempt {
+		t.Fatalf("deployment: %+v %v", e, err)
+	}
+	body, err := Format(e, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, _, err := Parse(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed.NoteID, parsed.AuthorKind, parsed.At = "20", "human", time.Unix(20, 0)
+	got := Replay(append(toVerdict()[:len(toVerdict())-1], parsed))
+	if !got.Deployed() || len(got.Invalid) != 0 {
+		t.Fatalf("replay: %v %v", got.Releases, got.Invalid)
+	}
+}

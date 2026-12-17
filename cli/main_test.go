@@ -297,3 +297,12 @@ func TestTaskHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskReleaseRefusedInTheAgent(t *testing.T) {
+	t.Setenv("HDF_AGENT_ROLE", "generator")
+	var out, errOut bytes.Buffer
+	n, err := runTask(context.Background(), []string{"release", "--event", "deployment", "--content", "3f2a9c1", "--evidence", "https://example.test/d/1", "ABC-15"}, &out, &errOut)
+	if n != 2 || err == nil || !strings.Contains(err.Error(), "the agent never writes release notes") {
+		t.Fatalf("%d %v", n, err)
+	}
+}

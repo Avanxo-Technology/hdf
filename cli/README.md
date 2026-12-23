@@ -121,10 +121,9 @@ hdf supports an engine by its command, not by its product:
 | `docker` | `docker` | `docker compose` | Docker Desktop, OrbStack, Colima, Docker Engine. Tested: Docker Desktop on macOS, Docker Engine on Linux (CI) |
 
 Changing the engine does not move the agents' images and volumes: the next
-`hdf agent up` builds the images again, and the volumes (the projects'
-databases, the Claude login of `hdf agent login`) start empty. With an
-engine whose command is not `docker`, set `dev.containers.dockerPath` in VS
-Code to use the dev container.
+`hdf agent up` builds the images again, and the Claude login of
+`hdf agent login` is not there. End the project's environment before the
+change (`hdf agent down`).
 
 A new engine is one entry in `engines` (`cli/internal/engine/engine.go`):
 its command, its compose, the `info` formats for its version, architecture
@@ -154,10 +153,10 @@ what its agent needs in `hdf/agent/`, files it writes and commits (see
 | `hdf/agent/seed` | optional | an executable script that `hdf project seed` runs on this machine to load test data |
 
 hdf writes everything else in `.devcontainer/`: the base image (firewall,
-Claude Code, the forge's tool, Chromium, the plugins), the agent service,
-and the dev container settings. The project's services run in the same
-compose project as the agent (`hdf-<project>`), on its own network: each
-project has its own databases, and nothing is shared between projects.
+Claude Code, the forge's tool, Chromium, the plugins) and the agent service.
+The project's services run in the same compose project as the agent, one per
+environment, on its own network: each environment has its own databases, and
+nothing is shared between projects.
 
 The core guard keeps the agent from changing `hdf/agent/`: a person changes
 those files, and `init` writes `.devcontainer/` again.
@@ -186,20 +185,20 @@ copies the agent's keys; the old stack stays until
    (0600).
 5. When `x-hdf-agent.port` is set, picks a free local port (from 8014),
    different from other hdf projects.
-6. Prepares the agent's workspace as the profile asks
-   (`isolation.agent_workspace`). With `own_clone` it clones the checkout once
-   into `~/.config/hdf/projects/<project>/workspace` and points its `origin`
-   at the same remote. The agent changes branches there without touching the
-   developer's checkout and never sees the developer's worktrees. With
-   `checkout` the agent works in the developer's checkout.
+6. Leaves the agent's workspace to `hdf agent up` and `hdf agent run`: with
+   `isolation.agent_workspace: own_clone`, each environment gets a new clone
+   of the checkout, with its `origin` at the same remote. The agent never sees
+   the developer's worktrees. With `checkout` the agent works in the
+   developer's checkout, which is not new for each environment.
 7. With `isolation.host_role: specialist` (it needs `own_clone`), writes
    `HDF_AGENT_ROLE=specialist` into the checkout's `.claude/settings.local.json`.
    Claude sessions on this machine then run as the specialist: the core guard
    keeps them read-only for code and infrastructure (rule 19), and
    `hdf task move` there writes only as the specialist.
 8. Writes `.devcontainer/` (`base/` with the base image, `compose.yml`,
-   `devcontainer.json`, and `allowlist.txt` with the profiles' hosts). The
-   files are hdf's: a file that differs is replaced.
+   and `allowlist.txt` with the profiles' hosts). The files are hdf's: a file
+   that differs is replaced, and the `devcontainer.json` of an earlier hdf is
+   removed.
 9. Writes `.devcontainer/.env` (port, paths and the base image tag of this
    machine) and makes git ignore it, `.hdf/` (activity and screenshots,
    shared with the container) and `.claude/settings.local.json`.
@@ -207,7 +206,7 @@ copies the agent's keys; the old stack stays until
     that are still empty (`hdf project keys`). Init succeeds only when the
     agent can start.
 
-Running `init` again keeps keys, port and the agent's clone.
+Running `init` again keeps the keys and the port.
 
 `check` lists what keeps the agent from starting, and `hdf agent up` runs it
 before it starts the container:
@@ -230,7 +229,8 @@ before it starts the container:
     `ANTHROPIC_API_KEY` fails the check: Claude Code would use it instead of
     the subscription and bill the Console.
   - `api_key`: `ANTHROPIC_API_KEY` of the client's Console workspace;
-- the workspace is the one the profile asks for;
+- the profiles set the limits of an environment (`isolation.limits`; see The
+  agent's environments);
 - the host's sessions have the role the profile asks for.
 
 `hdf project keys` asks at the terminal for the keys that are still empty
@@ -251,12 +251,16 @@ to remove it. Without a terminal, edit
 
 `seed` runs `hdf/agent/seed` on this machine with its arguments. The script
 gets `HDF_PROJECT`, `HDF_COMPOSE_FILE` (the stack's compose file),
-`HDF_ENGINE` (the engine's command, such as `docker`) and `HDF_WORKSPACE`.
+`HDF_ENGINE` (the engine's command, such as `docker`), `HDF_WORKSPACE` and
+`COMPOSE_PROJECT_NAME`. It needs a running environment (`hdf agent up`);
+`hdf agent run --seed` and `hdf agent up --seed` run it, without arguments, in
+each new one.
 
-`remove` stops the stack and deletes the project's settings. The project's
-volumes (its databases) stay unless `--drop-data`. It deletes the agent's
-clone too, and stops when the clone has uncommitted changes or commits on no
-remote branch, unless `--drop-work`.
+`remove` deletes the project's settings. It stops while an agent environment
+exists (`hdf agent down` ends it). The volumes that an earlier hdf kept for
+the project (its databases) and the Claude login stay unless `--drop-data`.
+It deletes the clone of an earlier hdf too, and stops when that clone has
+uncommitted changes or commits on no remote branch, unless `--drop-work`.
 
 ### Forges
 
@@ -296,27 +300,84 @@ agent can write. `hdf project check` fails while the file does not match the
 profiles. `add` and `remove` refuse in a Claude session (`HDF_AGENT_ROLE`
 set). A change reaches the agent at its next start.
 
-## The agent container
+## The agent's environments
 
 ```
-hdf agent up [--role generator|evaluator|planner]   # or open the folder in a dev container
-hdf agent run --task TICKET [--role generator|evaluator] [--handoff]   # the agent works without a terminal
+hdf agent up [--role generator|evaluator|planner] [--seed]   # a new environment for you to work in
 hdf agent shell                                      # then: hdf-claude
-hdf agent status | down
+hdf agent status
+hdf agent down [--drop-work]                         # ends it
+hdf agent run --task TICKET [--role generator|evaluator] [--handoff] [--seed]   # the agent works without a terminal
 hdf agent base                                       # builds the base image, if this machine lacks it
 hdf agent login                                      # isolation.agent_auth: session, without a token
+```
+
+Each `hdf agent up` and each session of `hdf agent run` gets a new
+environment: its own clone, containers, network and volumes, under a compose
+project of its own (HDF core rule 40). A project has one environment at a
+time. It ends when the session ends, with `hdf agent down`, when its container
+stops, or at the time limit. A background process of hdf waits for that, and
+then:
+
+1. stops the agent;
+2. saves the work that is on no remote branch in
+   `.hdf/environments/<id>/unpushed/`: `commits.bundle` (branches, tags,
+   stashes and what was only staged: `git bundle list-heads`, then `git fetch
+   commits.bundle <ref>`), `changes.patch` (`git
+   apply`) and `nested.tar.gz` (git repositories inside the clone, and its
+   submodules, also when they have no change). Files that git ignores, and
+   commits that only the reflog names, are not saved. When it cannot save the work, it deletes
+   nothing, says why in `hdf agent status` and tries again later:
+   `hdf agent down --drop-work` deletes the work without saving it;
+3. deletes the containers, the network, the volumes and the clone, and checks
+   that nothing is left. It takes only what the engine labels as this
+   environment's;
+4. records the end.
+
+What outlives an environment: `.hdf/environments/<id>/` in the developer's
+checkout (log, activity, screenshots, unpushed work), which no other
+environment mounts; the record; and, with `agent_auth: session`, the Claude
+login (`.credentials.json` in the volume `hdf-<project>_claude`). hdf deletes
+the rest of that volume at each start and end. Every process in an environment
+can read that login and the keys of `agent.env`.
+
+The record is `~/.config/hdf/records/<project>.jsonl`, which no container
+mounts: `environment_created` and `environment_destroyed`, with the fields of
+the HDF core's telemetry schema, the reason and the exit code. The agent gets
+its environment's identifier in `HDF_ENVIRONMENT_ID`.
+
+The state that the end needs is in `~/.config/hdf`, so the developer's checkout
+can change branch while an agent works. When hdf itself is cut off (the machine
+restarts), the next `hdf agent up`,
+`run` or `down` destroys what was left. The container also ends by itself two
+minutes after the time limit.
+
+The profiles set the limits. Without them no agent starts, and a project can
+only be stricter than its organization:
+
+```yaml
+isolation:
+  limits:
+    memory: 4g          # of the agent's container; the project's services have none
+    cpus: 2
+    processes: 512
+    max_minutes: 120    # from the agent's start to its end
 ```
 
 `hdf agent up`:
 
 1. runs `hdf project check`;
-2. builds the base image when this machine does not have its tag, then the
+2. clones the checkout for the new environment;
+3. builds the base image when this machine does not have its tag, then the
    project's image (`hdf/agent/Dockerfile`);
-3. makes the folders of `x-hdf-agent.volumes` belong to `agente`;
-4. runs `x-hdf-agent.prepare` in a one-off agent container without the
-   firewall (to fetch the project's dependencies from hosts the agent cannot
-   reach). A dependency the agent adds later needs another `hdf agent up`;
-5. starts the project's services and the agent, and waits for the firewall.
+4. makes the folders of `x-hdf-agent.volumes` belong to `agente`;
+5. runs `x-hdf-agent.prepare` in a container without the firewall (to fetch
+   the project's dependencies from hosts the agent cannot reach). That
+   container has the project's code, but none of the agent's keys and no
+   Claude login. The volumes are new, so it runs in full each time;
+6. starts the project's services and the agent, and waits for the firewall.
+
+To work in an editor, attach it to the running agent container.
 
 `hdf agent run` starts the Generator (the default) or the Evaluator on one
 task, without a terminal, so the specialist's Claude session can start the
@@ -332,37 +393,33 @@ hdf writes the session's log itself:
    the Generator writes that note). The Evaluator starts on
    `executing` (it moves the task to `evaluating`) or on `evaluating` without
    a result. In another state hdf stops and says which state the task is in.
-2. Stops when a session that `hdf agent run` started still runs in the
-   container. Otherwise it removes the agent's container, so each session
-   starts with the current role, firewall hosts and keys (the entrypoint
-   reads them only at start; the project's services keep running). Then
-   brings the stack up as `hdf agent up --role` does, and checks
-   `HDF_AGENT_ROLE` and `/etc/hdf/role` in the container.
-3. With `isolation.agent_workspace: own_clone`, updates the agent's clone in
-   the container, with the agent's credentials: `git fetch`, then a
-   fast-forward of the base branch, which it checks out. The base branch is
+2. Creates an environment as `hdf agent up --role` does, and checks
+   `HDF_AGENT_ROLE` and `/etc/hdf/role` in the container. It stops when the
+   project already has one in use. When a later step fails, it destroys the
+   environment.
+3. With `isolation.agent_workspace: own_clone`, puts the clone on its base
+   branch as `origin` has it, with the agent's credentials. The developer's
+   local branches do not stay in it. The base branch is
    `repository.branches.qa` when it names one branch (agent branches
    integrate there, as `feature/*` into `development`); when qa is unset or
    a pattern, the remote's default branch (`origin/HEAD`). A qa list of
    several branches, or a qa branch that origin lacks, stops `run`. hdf says
-   which branch it used and where it came from. It stops when the clone has
-   uncommitted changes or commits on no remote branch (`.hdf/` does not
-   count). With `checkout` it leaves the developer's checkout as it is.
+   which branch it used and where it came from. With `checkout` it leaves the developer's checkout as it is.
 4. Runs `hdf task use TICKET` in the container, then starts
    `hdf-claude -p "<the role's prompt>"` as `agente` in `/workspace`, in the
    background, with the permission mode of `isolation.agent_permission_mode`
    (required by `run`; one of `acceptEdits`, `auto`, `bypassPermissions`,
    `default`, `dontAsk`, `manual`, `plan`). The log goes to
-   `.hdf/runs/TICKET-ROLE-TIMESTAMP.log` in the developer's checkout
-   (`/workspace/.hdf/runs/` in the container), next to a `.status` file;
+   `.hdf/environments/<id>/runs/TICKET-ROLE-TIMESTAMP.log` in the developer's
+   checkout (`/workspace/.hdf/runs/` in the container), next to a `.status` file;
    hdf prints its path and returns. The log fills while the agent works:
    one JSON event per line (`--output-format stream-json`); the last line,
    `"type":"result"`, holds the agent's final answer.
 5. With `--handoff`, or `workflow.handoff.generator_to_evaluator: automatic`
-   in the profile, it waits for the Generator to end (it checks every 15
-   seconds). When the Generator exits with code 0 and the task lets the
-   Evaluator start, hdf starts it the same way, in a new container with the
-   Evaluator's role. Otherwise it says which state the task is in and exits.
+   in the profile, it waits until the Generator ends and its environment is
+   destroyed. When the Generator exits with code 0 and the task lets the
+   Evaluator start, hdf starts it the same way, in a new environment. The
+   Evaluator sees only what the Generator pushed. Otherwise it says which state the task is in and exits.
    Ctrl-C stops the wait; the Generator goes on. In a Claude session, run a
    handoff in the background: it lasts as long as the Generator.
 
@@ -375,15 +432,16 @@ workflow:
 ```
 
 `hdf agent login` runs `claude auth login` in a one-off agent container,
-behind the same firewall. The login stays in the stack's `claude` volume, so
-renaming the project (a new stack) needs a new login.
+behind the same firewall, with an empty folder in place of the project. The
+login stays in the volume `hdf-<project>_claude`, so renaming the project needs
+a new login.
 
 | | |
 | --- | --- |
 | User | `agente`, no sudo, `no-new-privileges` |
 | Outbound | Anthropic, the forge's hosts, the tracker's hosts (from its adapter), the profiles' hosts (`.devcontainer/allowlist.txt`, read-only; see Firewall), the project's services. Nothing else: no `host.docker.internal`, no other project's services |
 | Entrypoint | hdf's, mounted read-only: the project's Dockerfile cannot change the firewall |
-| Project folder | the agent's own clone (`own_clone`) or the developer's checkout; `.git/hooks` read-only; the developer's `.env` is not there. `.hdf/` is the developer's, so `hdf watch` and the specialist see activity and screenshots |
+| Project folder | a clone made for the environment (`own_clone`) or the developer's checkout; `.git/hooks` read-only; the developer's `.env` is not there. `.hdf/` is `.hdf/environments/<id>/` of the developer's checkout, so `hdf watch` and the specialist see activity and screenshots |
 | Its app | `http://localhost:<port>` on the developer's machine, when `x-hdf-agent.port` is set |
 | Image | `node:22-bookworm-slim` with Claude Code, the forge's tool, Chromium and Playwright MCP, plus the project's Dockerfile. No C compiler: a project that needs one adds it to its Dockerfile |
 | Browser | headless Chromium; Playwright MCP through `hdf-claude`. Screenshots in `.hdf/screenshots/` |

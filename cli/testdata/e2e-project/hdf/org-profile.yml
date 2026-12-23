@@ -33,5 +33,6 @@ limits:
   wip_limit_hp: REQUIRED
 isolation:
   host_role: specialist
+  limits: { memory: 4g, cpus: 2, processes: 512, max_minutes: 120 }
   agent_workspace: own_clone
   agent_auth: session

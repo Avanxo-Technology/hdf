@@ -20,14 +20,16 @@ hdf project remove --name <old-name>
 
 ```
 hdf agent down
-hdf project remove --restore-env            # keeps the project's volumes (its databases)
+hdf project remove --restore-env            # keeps the Claude login and the volumes of an earlier hdf
 hdf project remove --restore-env --drop-data # also deletes them
 ```
 
 - `--restore-env` puts the project's `.env` back in the folder.
-- `remove` deletes the agent's own clone. It stops when the clone has
-  uncommitted changes or commits that are on no remote branch. Push them, or
-  add `--drop-work` to discard them.
+- `hdf agent down` saves the agent's unpushed work in
+  `.hdf/environments/<id>/unpushed/` before it destroys the environment.
+- `remove` also deletes the clone that an earlier hdf kept. It stops when that
+  clone has uncommitted changes or commits that are on no remote branch. Push
+  them, or add `--drop-work` to discard them.
 
 ## Remove an organization's pack from this machine
 

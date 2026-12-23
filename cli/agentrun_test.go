@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Avanxo-Technology/hdf/cli/internal/agentenv"
 	"github.com/Avanxo-Technology/hdf/cli/internal/config"
 	"github.com/Avanxo-Technology/hdf/cli/internal/notes"
 	"github.com/Avanxo-Technology/hdf/cli/internal/task"
@@ -15,37 +16,79 @@ import (
 	"github.com/Avanxo-Technology/hdf/cli/tracker/trackertest"
 )
 
-// fakeStack is an agent container: it records the compose commands and
-// answers them as a container in role would.
+// fakeStack is an agent stack: it records the environments and the compose
+// commands, and answers them as a container in role would.
 type fakeStack struct {
-	role    string // "" when no container runs
-	running string // the log of a session that still runs
-	clean   bool   // the agent's clone holds no unpushed work
-	noQA    bool   // origin lacks the QA branch
-	ups     []string
-	calls   [][]string
-	// status answers the generator's state, one value per check.
-	status []string
+	role  string // the role of the current environment, "" without one
+	busy  bool   // another environment is in use
+	noQA  bool   // origin lacks the QA branch
+	ups   []string
+	calls [][]string
+	// ends is the end of each environment, in order; a nil entry is one
+	// check that finds it alive.
+	ends []*agentenv.Ended
+	// aborted is why the environment ended before its session.
+	aborted    error
+	supervised int
+	problem    string
+	seeded     int
 	// onStart runs when a session starts (the agent's own moves).
 	onStart func(role string)
-	// branch is the clone's current branch; merged answers "is the PR
-	// merged into QA" (gh pr list ... length), one value per check.
-	branch string
-	merged []string
+	// local are the local branches of the new clone.
+	local string
+	// merged answers "is the PR merged into QA", one value per check, and
+	// asked records its branch and base.
+	merged []bool
+	asked  string
 	// qa answers the QA check from the container ("noauth 200" when empty).
 	qa string
 }
 
-func (f *fakeStack) Up(_ context.Context, role string) error {
+func (f *fakeStack) Up(_ context.Context, role, ticket string, attempt int) error {
+	if f.busy {
+		return errors.New("an agent environment is in use")
+	}
 	f.ups = append(f.ups, role)
 	f.role = role
 	return nil
 }
 
-func (f *fakeStack) Compose(_ context.Context, role string, args ...string) (string, error) {
+func (f *fakeStack) Abort(_ context.Context, why error) error {
+	f.role, f.aborted = "", why
+	return why
+}
+func (f *fakeStack) Seed(context.Context, ...string) error { f.seeded++; return nil }
+func (f *fakeStack) Started(string) error                  { return nil }
+func (f *fakeStack) Problem(string) string                 { return f.problem }
+func (f *fakeStack) Supervise() error                      { f.supervised++; return nil }
+func (f *fakeStack) Current() *agentenv.Env {
+	return &agentenv.Env{ID: "env-" + f.role, Dir: "/src/site"}
+}
+
+func (f *fakeStack) HostPath(env *agentenv.Env, path string) string {
+	return (&composeStack{}).HostPath(env, path)
+}
+
+func (f *fakeStack) Ended(string) (*agentenv.Ended, error) {
+	if len(f.ends) == 0 {
+		return nil, errors.New("the supervisor stopped before the end")
+	}
+	e := f.ends[0]
+	f.ends = f.ends[1:]
+	return e, nil
+}
+
+func (f *fakeStack) Merged(_ context.Context, branch, base string) (bool, error) {
+	f.asked = branch + " " + base
+	m := f.merged[0]
+	f.merged = f.merged[1:]
+	return m, nil
+}
+
+func (f *fakeStack) Compose(_ context.Context, args ...string) (string, error) {
 	f.calls = append(f.calls, args)
 	cmd := strings.Join(args, " ")
-	if f.role == "" && args[0] == "exec" {
+	if f.role == "" {
 		return "", errors.New("service agent is not running")
 	}
 	switch {
@@ -54,40 +97,26 @@ func (f *fakeStack) Compose(_ context.Context, role string, args ...string) (str
 			return "noauth 200", nil
 		}
 		return f.qa + "\n", nil
-	case strings.Contains(cmd, "*.status"):
-		return f.running, nil
-	case strings.HasSuffix(cmd, "cat /etc/hdf/role"):
-		return f.role + "\n", nil
 	case strings.Contains(cmd, "$HDF_AGENT_ROLE"):
 		return f.role + " " + f.role + "\n", nil
-	case args[0] == "rm":
-		f.role = ""
 	case strings.Contains(cmd, "rev-parse --verify"):
 		if f.noQA {
 			return "", errors.New("exit status 1")
 		}
 	case strings.Contains(cmd, "symbolic-ref"):
 		return "origin/main\n", nil
-	case strings.Contains(cmd, "git status"):
-		if !f.clean {
-			return " M index.html\n", nil
-		}
-	case strings.Contains(cmd, "branch --show-current"):
-		return f.branch + "\n", nil
-	case strings.Contains(cmd, "gh pr list"):
-		m := f.merged[0]
-		f.merged = f.merged[1:]
-		return m + "\n", nil
-	case strings.Contains(cmd, "hdf-status"):
-		s := f.status[0]
-		f.status = f.status[1:]
-		return s + "\n", nil
+	case strings.Contains(cmd, "for-each-ref"):
+		return f.local, nil
 	case args[1] == "-d":
 		if f.onStart != nil {
-			f.onStart(role)
+			f.onStart(f.role)
 		}
 	}
 	return "", nil
+}
+
+func ended(exit int) *agentenv.Ended {
+	return &agentenv.Ended{Reason: agentenv.Completed, Exit: exit, Branch: "feature/abc-15"}
 }
 
 // has reports whether a recorded command contains each of parts, in order.
@@ -145,17 +174,16 @@ func newTestRun(s *task.Service, st *fakeStack, role string) (*agentRun, *bytes.
 
 func TestAgentRunStartsGenerator(t *testing.T) {
 	s, _ := taskIn(t, toPlanning, toReady)
-	st := &fakeStack{role: "evaluator", clean: true}
+	st := &fakeStack{local: "feature/dev\nmain\n"}
 	r, out := newTestRun(s, st, "generator")
 	if err := r.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	// A container with another role is removed, then brought up again.
-	if !st.has("rm", "--stop", "--force", "agent") || len(st.ups) != 1 || st.ups[0] != "generator" {
-		t.Fatalf("recreate: ups %v calls %v", st.ups, st.calls)
+	if len(st.ups) != 1 || st.ups[0] != "generator" || st.supervised != 1 || st.aborted != nil {
+		t.Fatalf("ups %v, supervised %d, aborted %v", st.ups, st.supervised, st.aborted)
 	}
 	// The clone is updated before the task is chosen; the session starts last.
-	order := []string{"git fetch", "remote set-head origin --auto", "git switch --quiet main", "merge --ff-only --quiet origin/main", "hdf task use ABC-15", "exec -d"}
+	order := []string{"git fetch", "remote set-head origin --auto", "git switch --quiet --force-create main origin/main", "git branch --quiet -D feature/dev", "hdf task use ABC-15", "exec -d"}
 	i := 0
 	for _, c := range st.calls {
 		if i < len(order) && strings.Contains(strings.Join(c, " "), order[i]) {
@@ -174,7 +202,7 @@ func TestAgentRunStartsGenerator(t *testing.T) {
 	if !strings.Contains(start[n-5], `hdf-claude -p "$2" --permission-mode "$3"`) || !strings.Contains(strings.Join(start, " "), "-u agente -w /workspace agent") {
 		t.Fatalf("start command: %q", start)
 	}
-	if !strings.Contains(out.String(), "log: /src/site/.hdf/runs/ABC-15-generator-20261214T150405Z.log") {
+	if !strings.Contains(out.String(), "log: /src/site/.hdf/environments/env-generator/runs/ABC-15-generator-20261214T150405Z.log") {
 		t.Fatalf("output: %s", out)
 	}
 }
@@ -189,15 +217,14 @@ func TestAgentRunRefuses(t *testing.T) {
 		edit  func(*agentRun)
 		want  string
 	}{
-		{"generator before ready", []notes.Request{toPlanning}, "generator", fakeStack{clean: true}, nil, "the task is in planning; the generator starts on ready"},
-		{"generator on its first execution", []notes.Request{toPlanning, toReady, toExecuting}, "generator", fakeStack{clean: true}, nil, "the task is in executing"},
-		{"evaluator on ready", []notes.Request{toPlanning, toReady}, "evaluator", fakeStack{clean: true}, nil, "the evaluator starts on executing"},
+		{"generator before ready", []notes.Request{toPlanning}, "generator", fakeStack{}, nil, "the task is in planning; the generator starts on ready"},
+		{"generator on its first execution", []notes.Request{toPlanning, toReady, toExecuting}, "generator", fakeStack{}, nil, "the task is in executing"},
+		{"evaluator on ready", []notes.Request{toPlanning, toReady}, "evaluator", fakeStack{}, nil, "the evaluator starts on executing"},
 		{"planner", []notes.Request{toPlanning}, "planner", fakeStack{}, nil, "not the planner"},
 		{"no permission mode", []notes.Request{toPlanning, toReady}, "generator", fakeStack{}, func(r *agentRun) { r.Setup.AgentPermissionMode = "" }, "isolation.agent_permission_mode"},
 		{"bad ticket", nil, "generator", fakeStack{}, func(r *agentRun) { r.Ticket = "../x" }, "usage"},
 		{"handoff from the evaluator", nil, "evaluator", fakeStack{}, func(r *agentRun) { r.Handoff = true }, "--handoff goes with the generator"},
-		{"a session still runs", []notes.Request{toPlanning, toReady}, "generator", fakeStack{role: "generator", clean: true, running: "/workspace/.hdf/runs/ABC-15-generator-1.log\n"}, nil, "still runs in the container (log /src/site/.hdf/runs/ABC-15-generator-1.log)"},
-		{"unpushed work", []notes.Request{toPlanning, toReady}, "generator", fakeStack{role: "generator"}, nil, "has uncommitted changes"},
+		{"an environment is in use", []notes.Request{toPlanning, toReady}, "generator", fakeStack{busy: true}, nil, "an agent environment is in use"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, _ := taskIn(t, c.moves...)
@@ -233,7 +260,7 @@ func TestAgentRunGeneratorOnRework(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, role := range []string{"generator", "evaluator"} {
-		st := &fakeStack{clean: true}
+		st := &fakeStack{}
 		r, _ := newTestRun(s, st, role)
 		err := r.Run(ctx)
 		if (role == "generator") != (err == nil) {
@@ -243,7 +270,7 @@ func TestAgentRunGeneratorOnRework(t *testing.T) {
 	// The generator moved the task back to executing (attempt 2): it may start
 	// again there.
 	move(t, s, notes.Request{To: notes.Executing, Fn: "generator", Reason: "criteria_failed"})
-	st := &fakeStack{clean: true}
+	st := &fakeStack{}
 	r, _ := newTestRun(s, st, "generator")
 	if err := r.Run(ctx); err != nil {
 		t.Fatalf("executing on rework: %v", err)
@@ -253,7 +280,7 @@ func TestAgentRunGeneratorOnRework(t *testing.T) {
 func TestAgentRunHandoff(t *testing.T) {
 	ctx := context.Background()
 	s, _ := taskIn(t, toPlanning, toReady)
-	st := &fakeStack{clean: true, status: []string{"running", "exit 0"}}
+	st := &fakeStack{ends: []*agentenv.Ended{nil, ended(0)}}
 	st.onStart = func(role string) {
 		if role == "generator" {
 			move(t, s, toExecuting)
@@ -264,7 +291,7 @@ func TestAgentRunHandoff(t *testing.T) {
 	if err := r.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(st.ups, ",") != "generator,evaluator" || !st.has("rm", "--stop", "--force", "agent") {
+	if strings.Join(st.ups, ",") != "generator,evaluator" || st.supervised != 2 {
 		t.Fatalf("ups %v", st.ups)
 	}
 	if !strings.Contains(out.String(), "ABC-15 is in executing. Starting the evaluator.") || !strings.Contains(out.String(), "ABC-15-evaluator-") {
@@ -278,19 +305,25 @@ func TestAgentRunHandoff(t *testing.T) {
 func TestAgentRunHandoffStops(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
-		name   string
-		status []string
-		moves  []notes.Request // the generator's moves
-		want   string
-		err    string
+		name  string
+		end   *agentenv.Ended
+		moves []notes.Request // the generator's moves
+		want  string
+		err   string
 	}{
-		{"blocked", []string{"exit 0"}, []notes.Request{toExecuting, {To: notes.Blocked, Fn: "generator", Reason: "missing_access"}}, "ABC-15 is in blocked (from executing). The evaluator does not start.", ""},
-		{"failed session", []string{"exit 1"}, []notes.Request{toExecuting}, "exit code 1; ABC-15 is in executing", ""},
-		{"container stopped", []string{"running", "gone"}, nil, "", "stopped without an exit code"},
+		{"blocked", ended(0), []notes.Request{toExecuting, {To: notes.Blocked, Fn: "generator", Reason: "missing_access"}}, "ABC-15 is in blocked (from executing). The evaluator does not start.", ""},
+		{"failed session", ended(1), []notes.Request{toExecuting}, "(exit code 1); ABC-15 is in executing", ""},
+		{"time limit", &agentenv.Ended{Reason: agentenv.TimeLimit, Exit: 124}, []notes.Request{toExecuting}, "it reached the time limit", ""},
+		{"stopped by a person", &agentenv.Ended{Reason: agentenv.Stopped, Exit: -1}, []notes.Request{toExecuting}, "stopped with hdf agent down", ""},
+		{"container stopped", &agentenv.Ended{Reason: agentenv.Gone, Exit: -1}, []notes.Request{toExecuting}, "its container stopped without an exit code", ""},
+		{"supervisor stopped", nil, nil, "", "the supervisor stopped before the end"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, _ := taskIn(t, toPlanning, toReady)
-			st := &fakeStack{clean: true, status: c.status}
+			st := &fakeStack{}
+			if c.end != nil {
+				st.ends = []*agentenv.Ended{c.end}
+			}
 			st.onStart = func(string) {
 				for _, m := range c.moves {
 					move(t, s, m)
@@ -343,7 +376,7 @@ func TestAgentRunBaseBranch(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, _ := taskIn(t, toPlanning, toReady)
-			st := &fakeStack{clean: true, noQA: c.noQA}
+			st := &fakeStack{noQA: c.noQA}
 			r, out := newTestRun(s, st, "generator")
 			r.Setup.QABranches = c.qa
 			err := r.Run(context.Background())
@@ -351,15 +384,15 @@ func TestAgentRunBaseBranch(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), c.want) {
 					t.Fatalf("got %v, want %q", err, c.want)
 				}
-				if st.has("git", "switch") || st.has("exec", "-d") {
-					t.Fatalf("a clone without a base must not move: %v", st.calls)
+				if st.has("git", "switch") || st.has("exec", "-d") || st.aborted == nil {
+					t.Fatalf("a clone without a base must not move, and its environment ends: %v", st.calls)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !st.has("git", "switch", "--quiet", c.want) || !st.has("merge", "--ff-only", "--quiet", "origin/"+c.want) || !strings.Contains(out.String(), "the agent's clone is on "+c.want) || !strings.Contains(out.String(), c.line) {
+			if !st.has("git", "switch", "--quiet", "--force-create", c.want, "origin/"+c.want) || !strings.Contains(out.String(), "the agent's clone is on "+c.want) || !strings.Contains(out.String(), c.line) {
 				t.Fatalf("base %s: %v\n%s", c.want, st.calls, out)
 			}
 			// origin/HEAD is read only when the profile names no QA branch.
@@ -378,7 +411,7 @@ func TestAgentRunGeneratorUnblocks(t *testing.T) {
 	// Blocked while executing: the generator starts, and its prompt says to
 	// record the unblock itself once the cause is solved.
 	s, _ := taskIn(t, toPlanning, toReady, toExecuting, blocked("generator"))
-	st := &fakeStack{clean: true}
+	st := &fakeStack{}
 	r, _ := newTestRun(s, st, "generator")
 	if err := r.Run(ctx); err != nil {
 		t.Fatalf("blocked while executing: %v", err)
@@ -395,14 +428,14 @@ func TestAgentRunGeneratorUnblocks(t *testing.T) {
 
 	// Blocked from ready returns to ready, which only the specialist writes.
 	s, _ = taskIn(t, toPlanning, toReady, blocked("specialist"))
-	st = &fakeStack{clean: true}
+	st = &fakeStack{}
 	r, _ = newTestRun(s, st, "generator")
 	if err := r.Run(ctx); err == nil || !strings.Contains(err.Error(), "the task is in blocked (from ready)") {
 		t.Fatalf("blocked from ready: %v", err)
 	}
 	// The evaluator never starts on a blocked task.
 	s, _ = taskIn(t, toPlanning, toReady, toExecuting, blocked("generator"))
-	r, _ = newTestRun(s, &fakeStack{clean: true}, "evaluator")
+	r, _ = newTestRun(s, &fakeStack{}, "evaluator")
 	if err := r.Run(ctx); err == nil {
 		t.Fatal("evaluator on a blocked task")
 	}
@@ -416,24 +449,13 @@ func TestPromptsReadTheDescription(t *testing.T) {
 	}
 }
 
-func TestAgentRunStartsANewContainerEachTime(t *testing.T) {
-	// A container with the same role is started again too: the firewall's
-	// hosts and the agent's keys are read only when it starts.
+func TestAgentRunSeeds(t *testing.T) {
 	s, _ := taskIn(t, toPlanning, toReady)
-	st := &fakeStack{role: "generator", clean: true}
-	r, out := newTestRun(s, st, "generator")
-	if err := r.Run(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if !st.has("rm", "--stop", "--force", "agent") || !strings.Contains(out.String(), "with the current firewall and keys") {
-		t.Fatalf("same role: %v\n%s", st.calls, out)
-	}
-	// With no container there is nothing to remove.
-	s, _ = taskIn(t, toPlanning, toReady)
-	st = &fakeStack{clean: true}
-	r, _ = newTestRun(s, st, "generator")
-	if err := r.Run(context.Background()); err != nil || st.has("rm", "--stop") {
-		t.Fatalf("no container: %v %v", err, st.calls)
+	st := &fakeStack{}
+	r, _ := newTestRun(s, st, "generator")
+	r.Seed = true
+	if err := r.Run(context.Background()); err != nil || st.seeded != 1 {
+		t.Fatalf("seeded %d: %v", st.seeded, err)
 	}
 }
 
@@ -455,7 +477,7 @@ func TestAgentRunHandoffWaitsForQA(t *testing.T) {
 	toReadyQA := toReady
 	toReadyQA.NeedsQA = true
 	s, _ := taskIn(t, toPlanning, toReadyQA)
-	st := &fakeStack{clean: true, status: []string{"exit 0"}, branch: "feature/abc-15", merged: []string{"0", "0", "1"}}
+	st := &fakeStack{ends: []*agentenv.Ended{ended(0)}, merged: []bool{false, false, true}}
 	st.onStart = func(role string) {
 		if role == "generator" {
 			move(t, s, toExecuting)
@@ -479,7 +501,7 @@ func TestAgentRunHandoffWaitsForQA(t *testing.T) {
 	if err := r.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if !st.has("gh", "pr", "list", "--head", "feature/abc-15", "--base", "development", "--state", "merged") {
+	if st.asked != "feature/abc-15 development" {
 		t.Fatalf("calls: %v", st.calls)
 	}
 	if len(st.merged) != 0 || asked != 2 || strings.Join(st.ups, ",") != "generator,evaluator" {
@@ -505,12 +527,12 @@ func TestAgentRunHandoffQAStops(t *testing.T) {
 		{"no QA url", func(r *agentRun, st *fakeStack) { r.Setup.QABranches = []string{"development"} }, context.Background, "no environments.qa.url"},
 		{"stopped", func(r *agentRun, st *fakeStack) {
 			r.Setup.QABranches, r.Setup.QAOrigin = []string{"development"}, "https://qa.example.test"
-			st.merged = []string{"0"}
+			st.merged = []bool{false}
 		}, func() context.Context { c, cancel := context.WithCancel(context.Background()); cancel(); return c }, "stopped waiting for the merge into development"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, _ := taskIn(t, toPlanning, toReadyQA)
-			st := &fakeStack{clean: true, status: []string{"exit 0"}, branch: "feature/abc-15"}
+			st := &fakeStack{}
 			st.onStart = func(role string) {
 				if role == "generator" {
 					move(t, s, toExecuting)
@@ -525,7 +547,7 @@ func TestAgentRunHandoffQAStops(t *testing.T) {
 			if _, err := r.start(context.Background(), "generator"); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.waitQA(ctx); err == nil || !strings.Contains(err.Error(), c.want) {
+			if err := r.waitQA(ctx, "feature/abc-15"); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("got %v, want %q\n%s", err, c.want, out)
 			}
 			if len(st.ups) != 1 {
@@ -570,14 +592,14 @@ func TestEvaluatorChecksQAAccess(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s, _ := taskIn(t, toPlanning, toReady, toExecuting)
-			st := &fakeStack{clean: true, qa: c.qa}
+			st := &fakeStack{qa: c.qa}
 			r, out := newTestRun(s, st, "evaluator")
 			r.Setup.QAOrigin = "https://qa.example.test"
 			r.SkipQACheck = c.skip
 			err := r.Run(context.Background())
 			started := st.has("HDF Evaluator for task ABC-15")
 			if c.want != "" {
-				if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "--skip-qa-check") || started {
+				if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "--skip-qa-check") || started || st.aborted == nil {
 					t.Fatalf("err %v, started %v", err, started)
 				}
 				return
@@ -594,7 +616,7 @@ func TestEvaluatorChecksQAAccess(t *testing.T) {
 
 func TestEvaluatorQACheckWithoutQA(t *testing.T) {
 	s, _ := taskIn(t, toPlanning, toReady, toExecuting)
-	st := &fakeStack{clean: true, qa: "noauth 000"}
+	st := &fakeStack{qa: "noauth 000"}
 	r, _ := newTestRun(s, st, "evaluator")
 	if err := r.Run(context.Background()); err != nil {
 		t.Fatalf("a project without QA does not check it: %v", err)
@@ -605,7 +627,7 @@ func TestEvaluatorQACheckWithoutQA(t *testing.T) {
 	toReadyQA := toReady
 	toReadyQA.NeedsQA = true
 	s, _ = taskIn(t, toPlanning, toReadyQA, toExecuting)
-	r, _ = newTestRun(s, &fakeStack{clean: true}, "evaluator")
+	r, _ = newTestRun(s, &fakeStack{}, "evaluator")
 	if err := r.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "no environments.qa.url") {
 		t.Fatalf("a task that needs QA without a QA url: %v", err)
 	}

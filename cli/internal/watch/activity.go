@@ -233,12 +233,25 @@ func ActivityFile(projectDir, ticket string) (string, bool) {
 	return filepath.Join(projectDir, ".hdf", "activity", ticket+".jsonl"), true
 }
 
-// ReadActivity reads the last maxRead bytes of a task's activity file.
+// ReadActivity reads a task's activity: one file per agent environment
+// (.hdf/environments/<id>/activity), and the file of the sessions that ran
+// outside one.
 func ReadActivity(projectDir, ticket string) []ActivityEvent {
 	path, ok := ActivityFile(projectDir, ticket)
 	if !ok {
 		return nil
 	}
+	out := readActivityFile(path)
+	files, _ := filepath.Glob(filepath.Join(projectDir, ".hdf", "environments", "*", "activity", ticket+".jsonl"))
+	for _, f := range files {
+		out = append(out, readActivityFile(f)...)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].TS < out[j].TS })
+	return out
+}
+
+// readActivityFile reads the last maxRead bytes of one activity file.
+func readActivityFile(path string) []ActivityEvent {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil

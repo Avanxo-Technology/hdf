@@ -12,4 +12,4 @@ x-hdf-agent:
   volumes: ["npm:/home/agente/.npm"]
   depends_on: [cache]
   # Runs before the agent starts, outside its firewall: it can reach any host.
-  prepare: [sh, -c, "getent hosts example.com >/dev/null && echo prepared > /home/agente/.npm/prepared"]
+  prepare: [sh, -c, "getent hosts example.com >/dev/null && echo prepared > /home/agente/.npm/prepared; env | grep -c _TOKEN= > /home/agente/.npm/keys; ls -A /home/agente/.claude | wc -l | tr -d ' ' > /home/agente/.npm/login"]

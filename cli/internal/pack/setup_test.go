@@ -26,6 +26,7 @@ workflow:
 isolation:
   host_role: specialist
   agent_workspace: own_clone
+  limits: { memory: 4g, cpus: 2, processes: 512, max_minutes: 120 }
 `
 
 const projectProfile = `meta: { level: project }
@@ -102,13 +103,16 @@ func TestInitStopsUntilReadyThenPasses(t *testing.T) {
 		t.Fatal("init must not say ready while the check fails")
 	}
 
-	// The agent's own clone, pointed at the developer's remote.
-	ws := workspaceDir("site-a")
+	// A clone for one environment, pointed at the developer's remote.
+	ws := filepath.Join(t.TempDir(), "environment", "workspace")
+	if err := CloneWorkspace(ctx, g.R, dir, ws); err != nil {
+		t.Fatal(err)
+	}
 	if url, err := exec.Command("git", "-C", ws, "remote", "get-url", "origin").Output(); err != nil || strings.TrimSpace(string(url)) != "git@github.com:example/site-a.git" {
 		t.Fatalf("clone origin %q %v", url, err)
 	}
-	if !strings.Contains(read(t, filepath.Join(dir, ".devcontainer", ".env")), "HDF_WORKSPACE="+ws+"\n") {
-		t.Fatal("the container must mount the agent's clone")
+	if left, err := exec.Command("git", "-C", ws, "log", "--oneline", "--branches", "--not", "--remotes").Output(); err != nil || len(left) > 0 {
+		t.Fatalf("the developer's commits are not the agent's work: %q %v", left, err)
 	}
 
 	// The host's sessions run as the specialist; other local settings stay.
@@ -128,8 +132,8 @@ func TestInitStopsUntilReadyThenPasses(t *testing.T) {
 	if err := g.Init(ctx, InitOptions{Dir: dir}); err != nil {
 		t.Fatalf("second init: %v\n%s", err, out)
 	}
-	if !strings.Contains(out.String(), "(kept)") || !strings.Contains(out.String(), "Agent environment ready") {
-		t.Fatalf("second init must keep the clone and end ready:\n%s", out)
+	if !strings.Contains(out.String(), "Agent environment ready") {
+		t.Fatalf("second init must end ready:\n%s", out)
 	}
 }
 
@@ -269,9 +273,6 @@ func TestHostRoleNeedsOwnClone(t *testing.T) {
 	if role, _ := hostRole(dir); role != "" {
 		t.Fatal("the host role must not be written where the container reads the same settings")
 	}
-	if !strings.Contains(read(t, filepath.Join(dir, ".devcontainer", ".env")), "HDF_WORKSPACE="+dir+"\n") {
-		t.Fatal("with checkout the agent mounts the developer's checkout")
-	}
 }
 
 func TestRemoveKeepsUnpushedAgentWork(t *testing.T) {
@@ -281,7 +282,11 @@ func TestRemoveKeepsUnpushedAgentWork(t *testing.T) {
 	if err := initUntilCheck(ctx, g, InitOptions{Dir: dir, MoveEnv: true}); err != nil {
 		t.Fatal(err)
 	}
+	// The clone that earlier versions of hdf kept for the project.
 	ws := workspaceDir("site-a")
+	if err := CloneWorkspace(ctx, g.R, dir, ws); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(ws, "work.txt"), []byte("agent work\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -301,5 +306,48 @@ func TestRemoveKeepsUnpushedAgentWork(t *testing.T) {
 	settings := read(t, filepath.Join(dir, hostSettings))
 	if strings.Contains(settings, "HDF_AGENT_ROLE") || !strings.Contains(settings, `"Bash(ls)"`) {
 		t.Fatalf("remove takes back only the host role:\n%s", settings)
+	}
+}
+
+func TestCheckNeedsLimits(t *testing.T) {
+	g, _, _ := setup(t)
+	org := strings.Replace(orgProfile, "memory: 4g, ", "", 1)
+	dir := profiledProject(t, org, projectProfile)
+	problems := strings.Join(notReady(t, g.Init(context.Background(), InitOptions{Dir: dir, MoveEnv: true})), "\n")
+	if !strings.Contains(problems, "set isolation.limits (memory);") {
+		t.Fatalf("problems %q", problems)
+	}
+}
+
+func TestInitRemovesItsOldDevcontainer(t *testing.T) {
+	g, _, _ := setup(t)
+	dir := profiledProject(t, orgProfile, projectProfile)
+	path := filepath.Join(dir, ".devcontainer", "devcontainer.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for text, stays := range map[string]bool{"{\"name\": \"the project's own\"}": true, "{\n  \"initializeCommand\": \"hdf agent base --dir .\"\n}": false} {
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := initUntilCheck(context.Background(), g, InitOptions{Dir: dir, MoveEnv: true}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); (err == nil) != stays {
+			t.Fatalf("%s: stays %v, %v", text, stays, err)
+		}
+	}
+}
+
+func TestAgentSpecRefusesSharedVolumes(t *testing.T) {
+	for _, text := range []string{"volumes: {data: {name: shared}}\n", "volumes: {data: {external: true}}\n", "networks: {default: {name: shared}}\n", "include: [other.yml]\n"} {
+		dir := agentProject(t, "site-a")
+		path := filepath.Join(dir, "hdf", "agent", "compose.yml")
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadAgentSpec(dir); err == nil || !strings.Contains(err.Error(), "shared between environments") && !strings.Contains(err.Error(), "include is not supported") {
+			t.Fatalf("%s: %v", text, err)
+		}
 	}
 }

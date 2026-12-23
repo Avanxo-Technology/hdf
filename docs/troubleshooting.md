@@ -9,6 +9,12 @@ the agent of the project.
 | `no adapter for the tracker "<name>"` | the organization's pack is not added, or the adapters are older than the profile | `hdf org add <pack>` or `hdf org update`; for Plane, `make install` in `hdf/cli` |
 | `plugin hdf-tools: its source is remote and it is not staged` | `hdf org add` ran before `make install` | `make install` in `hdf/cli`, then `hdf org add` again |
 | `clone ... (you need read access to it)` | no access to the pack's repository, or git has no credentials | ask your organization for access; `gh auth login` and `gh auth setup-git` |
+| `set isolation.limits (...)` | no profile sets the limits of an agent environment | set them in `hdf/profile.yml`, or in the organization's profile |
+| `an agent environment is in use: <id>` | the project has one environment at a time | wait for its end, `hdf agent shell` to use it, or `hdf agent down` |
+| `cannot save the agent's unpushed work of ...` | the clone or the agent's image is damaged or missing, so hdf deletes nothing | read the message; `hdf agent down --drop-work` deletes the environment and that work |
+| `... has name: it would be shared between environments` | a volume or network of `hdf/agent/compose.yml` has a fixed `name` or is `external` | leave them out: each environment has its own |
+| `the agent stack hdf-<project> of an earlier hdf still runs` | the machine has a new hdf | `hdf agent down` (its volumes stay) |
+| the agent's database is empty | each environment has new volumes | `hdf project seed`, or `--seed` with `hdf agent up` and `run` |
 | `the agent's firewall has the tracker hosts ...` | the profile changed the tracker after `init` | `hdf project init` |
 | `.devcontainer/... differ from what hdf generates` | `.devcontainer/` in git is older than `hdf` or than `hdf/agent/` | `hdf project init`, then commit the diff |
 | `hdf/agent/Dockerfile is missing` or another `hdf/agent/` message | the project has not written its agent files, or hdf does not accept them | fix `hdf/agent/` ([Agent files](agent-files.md)) |

@@ -16,9 +16,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	_ "time/tzdata" // America/Bogota on machines without a zoneinfo database
 
+	"github.com/Avanxo-Technology/hdf/cli/internal/agentenv"
 	"github.com/Avanxo-Technology/hdf/cli/internal/config"
 	"github.com/Avanxo-Technology/hdf/cli/internal/engine"
 	"github.com/Avanxo-Technology/hdf/cli/internal/notes"
@@ -52,10 +54,13 @@ const usage = `hdf: agent environments and task telemetry for HDF projects
   hdf firewall add URL [--dir .]     let the agent reach URL's host (hdf/profile.yml, within the organization's profile)
   hdf firewall remove HOST [--dir .]
 
-  hdf agent up|down|status|shell     run the project's agent container (.devcontainer/compose.yml)
-  hdf agent run --task TICKET [--role generator|evaluator] [--handoff] [--skip-qa-check]
-                                     start the agent on a task without a terminal; prints its log
-  hdf agent base                     build hdf's base image of the agent (up and the dev container run it)
+  hdf agent up [--seed]              create a new environment for the project's agent
+  hdf agent shell | status           open a shell in it; show it
+  hdf agent down                     end it: save the work that is not pushed, then destroy it
+  hdf agent run --task TICKET [--role generator|evaluator] [--handoff] [--seed] [--skip-qa-check]
+                                     start the agent on a task in a new environment, without a
+                                     terminal; prints its log. hdf destroys the environment at the end
+  hdf agent base                     build hdf's base image of the agent
   hdf agent login                    sign the agent's Claude Code in to a Claude subscription (agent_auth: session)
 
   hdf role use maintainer --reason TEXT [--for 2h]
@@ -318,7 +323,14 @@ func runProject(ctx context.Context, args []string, out io.Writer) error {
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		return g.Seed(ctx, pack.SeedOptions{Dir: *dir, Name: *name, Args: fs.Args()})
+		if *name != "" {
+			return errors.New("hdf project seed loads the data into the environment of the checkout in --dir: --name is not used")
+		}
+		st, err := newComposeStack(*dir, out, out)
+		if err != nil {
+			return err
+		}
+		return st.Seed(ctx, fs.Args()...)
 	case "remove":
 		var o pack.RemoveOptions
 		fs.BoolVar(&o.DropData, "drop-data", false, "also delete the stack's volumes: the services' data and the agent's Claude login")
@@ -350,13 +362,36 @@ func runAgent(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if args[0] == "run" {
 		fs.BoolVar(&skipQA, "skip-qa-check", false, "start the Evaluator although it cannot open QA from its container; it then blocks the task with qa_no_access")
 	}
+	project := new(string)
+	if args[0] == "supervise" {
+		project = fs.String("project", "", "the project's name on this machine")
+	}
+	seed, drop := false, false
+	if args[0] == "run" || args[0] == "up" {
+		fs.BoolVar(&seed, "seed", false, "load the project's test data (hdf/agent/seed, without arguments) into the new environment")
+	}
+	if args[0] == "down" {
+		fs.BoolVar(&drop, "drop-work", false, "destroy the environment without saving the agent's unpushed work")
+	}
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q: give flags only", fs.Arg(0))
 	}
-	st, err := newComposeStack(*dir, out, errOut)
+	var st *composeStack
+	var err error
+	switch args[0] {
+	case "down", "status", "shell", "supervise":
+		if *project == "" {
+			if *project, err = stackName(*dir); err != nil {
+				return err
+			}
+		}
+		st, err = openStack(*project, out, errOut)
+	default:
+		st, err = newComposeStack(*dir, out, errOut)
+	}
 	if err != nil {
 		return err
 	}
@@ -367,160 +402,76 @@ func runAgent(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 	switch args[0] {
 	case "base":
-		return st.base(ctx, *role)
+		return st.base(ctx)
 	case "up":
-		if err := st.Up(ctx, *role); err != nil {
+		if err := st.Up(ctx, *role, *ticket, 1); err != nil {
 			return err
 		}
 		if *ticket != "" {
-			if err := st.run(ctx, *role, "exec", "-T", "-u", "agente", "-w", "/workspace", "agent", "hdf", "task", "use", *ticket); err != nil {
-				return fmt.Errorf("container is up, but choosing %s failed: %w", *ticket, err)
+			if err := st.run(ctx, "exec", "-T", "-u", "agente", "-w", "/workspace", "agent", "hdf", "task", "use", *ticket); err != nil {
+				return st.Abort(ctx, fmt.Errorf("choose %s: %w", *ticket, err))
 			}
 		}
-		fmt.Fprintln(out, "agent container is up. Open a shell: hdf agent shell; then run hdf-claude.")
+		if seed {
+			if err := st.Seed(ctx); err != nil {
+				return st.Abort(ctx, err)
+			}
+		}
+		if err := st.Supervise(); err != nil {
+			return st.Abort(ctx, err)
+		}
+		if !seed && pack.HasSeed(st.dir) {
+			fmt.Fprintln(out, "the project's services start without test data: hdf project seed loads it")
+		}
+		fmt.Fprintln(out, "agent container is up. Open a shell: hdf agent shell; then run hdf-claude. End it with hdf agent down: hdf then destroys it, and saves the work that is not pushed.")
 		return nil
 	case "run":
 		r, err := newAgentRun(*dir, *ticket, *role, handoff, out, st)
 		if err != nil {
 			return err
 		}
-		r.SkipQACheck = skipQA
+		r.SkipQACheck, r.Seed = skipQA, seed
 		return r.Run(ctx)
+	case "supervise":
+		// Started by Supervise, which gives it the project's lock as file 3.
+		// The engine's commands must not inherit it: the lock says that this
+		// process lives.
+		syscall.CloseOnExec(3)
+		st.lock = &agentenv.Lock{F: os.NewFile(3, "environment.lock")}
+		return st.supervise(ctx, time.Second, 10*time.Second)
 	case "down":
-		return st.run(ctx, *role, "down")
+		return st.Down(ctx, drop, 2*time.Minute)
 	case "status":
-		return st.run(ctx, *role, "ps")
+		if st.env == nil {
+			fmt.Fprintln(out, "no agent environment runs")
+			return nil
+		}
+		fmt.Fprintf(out, "environment %s, until %s\n", st.env.ID, st.env.Deadline.Local().Format("2006-01-02 15:04"))
+		if st.env.Problem != "" {
+			fmt.Fprintf(out, "hdf could not destroy it (%s): %s\n", st.env.ProblemAt.Local().Format("2006-01-02 15:04"), st.env.Problem)
+		}
+		return st.cmd(ctx, st.e.Bin, "ps", "--filter", st.label()).Run()
 	case "shell":
-		return st.run(ctx, *role, "exec", "-u", "agente", "agent", "bash")
+		if st.env == nil {
+			return errors.New("no agent environment runs: start it with hdf agent up")
+		}
+		id, err := st.agentID(ctx)
+		if err != nil {
+			return err
+		}
+		if id == "" {
+			return fmt.Errorf("the agent's container of %s does not run: hdf agent down ends the environment", st.env.ID)
+		}
+		return st.cmd(ctx, st.e.Bin, "exec", "-it", "-u", "agente", "-w", "/workspace", id, "bash").Run()
 	case "login":
-		// A one-off container behind the same firewall, on the agent's Claude
-		// volume: the login stays there for every later run. It needs no
-		// other check: signing in is one of the things the check asks for.
-		if err := st.base(ctx, *role); err != nil {
-			return err
-		}
-		if err := st.run(ctx, *role, "build"); err != nil {
-			return err
-		}
-		fmt.Fprintln(out, "sign in with the Claude account that works on this project; the login stays in the agent's volume")
-		if err := st.run(ctx, *role, "run", "--rm", "--no-deps", "agent", "claude", "auth", "login"); err != nil {
+		// It needs no other check: signing in is one of the things the
+		// check asks for.
+		if err := st.Login(ctx); err != nil {
 			return err
 		}
 		return pack.Check(*dir)
 	}
 	return fmt.Errorf("unknown agent command %q", args[0])
-}
-
-// composeStack runs the engine's compose on a project's agent stack
-// (.devcontainer/compose.yml), with HDF_AGENT_ROLE set to the agent's role.
-type composeStack struct {
-	dir, compose, envFile string
-	e                     engine.Engine
-	out, errOut           io.Writer
-}
-
-func newComposeStack(dir string, out, errOut io.Writer) (*composeStack, error) {
-	compose, err := filepath.Abs(filepath.Join(dir, ".devcontainer", "compose.yml"))
-	if err != nil {
-		return nil, err
-	}
-	envFile := filepath.Join(filepath.Dir(compose), ".env")
-	for _, f := range []string{compose, envFile} {
-		if _, err := os.Stat(f); err != nil {
-			return nil, fmt.Errorf("%s is missing: run hdf project init", f)
-		}
-	}
-	e, _, err := machine(out).Resolve()
-	if err != nil {
-		return nil, err
-	}
-	return &composeStack{dir: dir, compose: compose, envFile: envFile, e: e, out: out, errOut: errOut}, nil
-}
-
-func (s *composeStack) cmd(ctx context.Context, role, name string, a ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, name, a...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, s.out, s.errOut
-	cmd.Env = append(os.Environ(), "HDF_AGENT_ROLE="+role)
-	return cmd
-}
-
-func (s *composeStack) composeArgs(a ...string) []string {
-	return s.e.ComposeArgs(append([]string{"-f", s.compose}, a...)...)
-}
-
-// run runs a compose command; its output goes to the person.
-func (s *composeStack) run(ctx context.Context, role string, a ...string) error {
-	return s.cmd(ctx, role, s.e.Bin, s.composeArgs(a...)...).Run()
-}
-
-// Compose runs a compose command without input and returns its standard
-// output; its errors go to the person.
-func (s *composeStack) Compose(ctx context.Context, role string, a ...string) (string, error) {
-	var b strings.Builder
-	cmd := s.cmd(ctx, role, s.e.Bin, s.composeArgs(a...)...)
-	cmd.Stdin, cmd.Stdout = nil, &b
-	err := cmd.Run()
-	return b.String(), err
-}
-
-// base builds hdf's base image, which the project's hdf/agent/Dockerfile
-// starts FROM. Its tag follows its files, so a new hdf builds a new one.
-func (s *composeStack) base(ctx context.Context, role string) error {
-	local, err := config.ReadEnv(s.envFile)
-	if err != nil {
-		return err
-	}
-	tag := local.Values["HDF_AGENT_BASE"]
-	if tag == "" {
-		return errors.New(".devcontainer/.env has no HDF_AGENT_BASE: run hdf project init")
-	}
-	return s.cmd(ctx, role, s.e.Bin, "build", "-q", "-t", tag, filepath.Join(filepath.Dir(s.compose), "base")).Run()
-}
-
-// Up is hdf agent up: it checks the project, builds the images, prepares the
-// agent's volumes, starts the stack with the agent in role, and waits for the
-// firewall.
-func (s *composeStack) Up(ctx context.Context, role string) error {
-	if err := pack.Check(s.dir); err != nil {
-		return err
-	}
-	spec, err := pack.ReadAgentSpec(s.dir)
-	if err != nil {
-		return err
-	}
-	if err := s.base(ctx, role); err != nil {
-		return err
-	}
-	if err := s.run(ctx, role, "build"); err != nil {
-		return err
-	}
-	// The project's volumes for the agent (x-hdf-agent.volumes) belong to
-	// agente: a new volume on a folder the image lacks would be root's.
-	if len(spec.Volumes) > 0 {
-		a := []string{"run", "--rm", "--no-deps", "-T", "--user", "root", "--cap-add", "CHOWN", "--cap-add", "FOWNER", "--entrypoint", "install", "agent", "-d", "-o", "agente", "-g", "agente"}
-		for _, v := range spec.Volumes {
-			_, path, _ := strings.Cut(v, ":")
-			a = append(a, path)
-		}
-		if err := s.run(ctx, role, a...); err != nil {
-			return err
-		}
-	}
-	// x-hdf-agent.prepare runs here, started by the person, in a one-off
-	// agent container without the firewall (e.g. fetching Go modules,
-	// whose proxy redirects to hosts the agent may not reach). It writes
-	// into the agent's volumes; the agent itself stays closed.
-	if len(spec.Prepare) > 0 {
-		fmt.Fprintf(s.out, "preparing the agent (outside its firewall): %s\n", strings.Join(spec.Prepare, " "))
-		a := append([]string{"run", "--rm", "--no-deps", "-T", "--user", "agente", "--entrypoint", spec.Prepare[0], "agent"}, spec.Prepare[1:]...)
-		if err := s.run(ctx, role, a...); err != nil {
-			return err
-		}
-	}
-	if err := s.run(ctx, role, "up", "-d"); err != nil {
-		return err
-	}
-	return waitFirewall(ctx, s.e, s.compose)
 }
 
 const taskUsage = "usage: hdf task list|show|notes|use|current|clear|move|remark|release|verdict|check|guard (hdf help lists what each does)"
@@ -951,10 +902,9 @@ func checkFn(role, fn string) error {
 
 // waitFirewall waits until the agent's entrypoint has set the firewall and
 // handed over to the unprivileged user (PID 1 no longer runs as root).
-func waitFirewall(ctx context.Context, e engine.Engine, compose string) error {
+func waitFirewall(ctx context.Context, s *composeStack) error {
 	for i := 0; i < 60; i++ {
-		out, err := exec.CommandContext(ctx, e.Bin, e.ComposeArgs("-f", compose, "exec", "-T", "agent",
-			"awk", "/^Uid:/{print $2}", "/proc/1/status")...).Output()
+		out, err := s.Compose(ctx, "exec", "-T", "agent", "awk", "/^Uid:/{print $2}", "/proc/1/status")
 		if err == nil {
 			if uid := strings.TrimSpace(string(out)); uid != "" && uid != "0" {
 				return nil

@@ -21,8 +21,8 @@ hdf project init --move-env
 ```
 
 `init` reads the name and the Claude access from `hdf/profile.yml`, so it
-asks nothing about them. It creates this machine's part: the agent's own
-clone, its port and `.devcontainer/.env`. The files in git stay
+asks nothing about them. It creates this machine's part: the agent's keys
+file, its port and `.devcontainer/.env`. The files in git stay
 as they are.
 
 When it asks for keys: the agent's keys live on each machine

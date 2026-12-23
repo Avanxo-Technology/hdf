@@ -21,6 +21,7 @@ COMPOSE="$P/.devcontainer/compose.yml"
 # Build with the real HOME (Go caches), then use a throwaway HOME for hdf.
 echo "== build and install into $HDF_CONFIG_DIR/bin"
 make -C "$HERE" install HDF_CONFIG_DIR="$HDF_CONFIG_DIR" >/dev/null
+(cd "$HERE" && go test -c -o "$WORK/hdf.test" .)
 export HOME=$WORK/home
 mkdir -p "$HOME"
 failures=0
@@ -36,7 +37,8 @@ fi
 
 cleanup() {
   set +e
-  [ -f "$COMPOSE" ] && docker compose -f "$COMPOSE" down --volumes --remove-orphans >/dev/null 2>&1
+  [ -f "$COMPOSE" ] && "$HDF" agent down --drop-work --dir "$P" >/dev/null 2>&1
+  docker volume rm -f "hdf-${NAME}_claude" "hdf-${NAME}_npm" >/dev/null 2>&1
   docker image rm "hdf-agent-$NAME" >/dev/null 2>&1
   chmod -R u+w "$WORK" 2>/dev/null
   rm -rf "$WORK"
@@ -65,8 +67,6 @@ echo "ANTHROPIC_API_KEY=e2e-not-a-key" >> "$AENV"
 check_not "with session, an Anthropic key fails the check" "$HDF" project check --dir "$P"
 perl -ni -e 'print unless /^ANTHROPIC_API_KEY=/' "$AENV"
 check "check passes again without the key" "$HDF" project check --dir "$P"
-WS=$HDF_CONFIG_DIR/projects/$NAME/workspace
-check "the agent works in its own clone" sh -c "grep -qx 'HDF_WORKSPACE=$WS' '$P/.devcontainer/.env' && test -d '$WS/.git'"
 check "host sessions run as the specialist" grep -q '"HDF_AGENT_ROLE": "specialist"' "$P/.claude/settings.local.json"
 check ".env is a link outside the project" test -L "$P/.env"
 check "the developer's compose still reads .env through the link" \
@@ -83,7 +83,31 @@ check "hdf firewall list names each host and where it comes from" sh -c "'$HDF' 
 check "check passes after hdf firewall add" "$HDF" project check --dir "$P"
 
 echo "== agent up (builds the images the first time)"
+# A volume of the project from an earlier hdf: no environment may delete it.
+docker volume create --label "com.docker.compose.project=hdf-$NAME" "hdf-${NAME}_npm" >/dev/null
+# What an earlier execution could leave next to the Claude login.
+docker volume create "hdf-${NAME}_claude" >/dev/null
+docker run --rm -v "hdf-${NAME}_claude:/c" redis:7-alpine sh -c 'echo login > /c/.credentials.json; mkdir /c/projects; echo old > /c/projects/memory; chmod -R a+rwX /c'
+STATE=$HDF_CONFIG_DIR/projects/$NAME/environment.json
+RECORD=$HDF_CONFIG_DIR/records/$NAME.jsonl
+# The variables hdf gives the compose file, for this script's own calls.
+use_environment() {
+  ID=$(jq -r .id "$STATE"); STACK=$(jq -r .stack "$STATE"); WS=$(jq -r .workspace "$STATE")
+  OUT=$P/.hdf/environments/$ID
+  export COMPOSE_PROJECT_NAME=$STACK HDF_ENVIRONMENT_ID=$ID HDF_WORKSPACE=$WS HDF_OUTPUT=$OUT
+  export HDF_LIMIT_MEMORY=4g HDF_LIMIT_CPUS=2 HDF_LIMIT_PROCESSES=512 HDF_MAX_SECONDS=7320
+}
+gone() {
+  [ ! -e "$WS" ] && [ ! -e "$STATE" ] && grep -q "\"environment_destroyed\".*\"$ID\"" "$RECORD" &&
+    [ -z "$(docker ps -aq --filter "label=com.docker.compose.project=$STACK")$(docker volume ls -q --filter "label=com.docker.compose.project=$STACK")$(docker network ls -q --filter "label=com.docker.compose.project=$STACK")" ]
+}
 "$HDF" agent up --dir "$P"
+use_environment
+echo "== the environment"
+check "the agent works in a clone of this environment" test -d "$WS/.git"
+check_not "a second environment does not start" "$HDF" agent up --dir "$P"
+check "memory, processor and process limits" sh -c "[ \"\$(docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.PidsLimit}}' \"\$(docker compose -f '$COMPOSE' ps -q agent)\")\" = '4294967296 2000000000 512' ]"
+check "creation is recorded out of the agent's reach" sh -c "grep '\"environment_created\"' '$RECORD' | grep -q '$ID'"
 inside() { docker compose -f "$COMPOSE" exec -T -u agente agent sh -c "$1"; }
 code() { inside "curl -s -o /dev/null -m 8 -w '%{http_code}' $1 || true"; }
 reach() { local c; c=$(code "$2"); if [ "$c" != 000 ]; then pass "$1 ($c)"; else fail "$1"; fi; }
@@ -91,6 +115,9 @@ blocked() { local c; c=$(code "$2"); if [ "$c" = 000 ]; then pass "$1"; else fai
 
 echo "== the project's files"
 check "prepare ran before up, into the agent's volume" inside "grep -qx prepared /home/agente/.npm/prepared"
+check "prepare has no key and no Claude login" inside "[ \"\$(cat /home/agente/.npm/keys) \$(cat /home/agente/.npm/login)\" = '0 0' ]"
+check "the Claude login is there, and nothing else of an earlier execution" inside "grep -qx login /home/agente/.claude/.credentials.json && [ ! -e /home/agente/.claude/projects ]"
+check "the agent knows its environment" inside "[ \"\$HDF_ENVIRONMENT_ID\" = '$ID' ]"
 check "the project's environment reaches the agent" inside "[ \"\$REDIS_HOST\" = cache ] && [ \"\$APP_URL\" = http://localhost:$APP_PORT ]"
 check "the project's service resolves by name" inside "getent hosts cache"
 check "seed" "$HDF" project seed --dir "$P" e2e-value
@@ -154,11 +181,32 @@ done
 if [ "$ok" = "ok redis" ]; then pass "app answers on this machine at http://localhost:$APP_PORT and reaches its Redis"; else fail "app on this machine: '${ok:-no answer}'"; inside "tail -20 /tmp/app.log"; fi
 check "headless Chromium screenshot visible on this machine" sh -c "
   docker compose -f '$COMPOSE' exec -T -u agente agent sh -c 'mkdir -p /workspace/.hdf/screenshots && chromium --headless --no-sandbox --disable-gpu --screenshot=/workspace/.hdf/screenshots/home.png --window-size=1280,800 http://localhost:8080/ >/dev/null 2>&1'
-  test -s '$P/.hdf/screenshots/home.png'"
-check "screenshots ignored by git" git -C "$P" check-ignore -q .hdf/screenshots/home.png
+  test -s '$OUT/screenshots/home.png'"
+check "screenshots ignored by git" git -C "$P" check-ignore -q ".hdf/environments/$ID/screenshots/home.png"
 
 echo "== down and remove"
+inside "cd /workspace && git switch -q -c feature/e2e && echo kept > kept.txt && git add kept.txt && git commit -q -m work && echo loose > loose.txt; echo old > /home/agente/.claude/memory"
+check_not "remove refuses while an environment exists" "$HDF" project remove --dir "$P"
 check "agent down" "$HDF" agent down --dir "$P"
+check "nothing of the environment is left, and its end is recorded" gone
+check "commits that were not pushed are saved" sh -c "git -C '$P' fetch -q '$OUT/unpushed/commits.bundle' feature/e2e && git -C '$P' show FETCH_HEAD:kept.txt | grep -qx kept"
+check "changes that were not committed are saved" grep -q '^+loose' "$OUT/unpushed/changes.patch"
+check "only the login stays in the Claude volume" sh -c "[ \"\$(docker run --rm -v 'hdf-${NAME}_claude:/c' redis:7-alpine ls -A /c)\" = .credentials.json ]"
+check "a volume of an earlier hdf stays" docker volume inspect "hdf-${NAME}_npm"
+
+echo "== a container that stops by itself"
+"$HDF" agent up --dir "$P" >/dev/null 2>&1
+FIRST=$ID
+use_environment
+check "a new environment, with a new clone" sh -c "[ '$ID' != '$FIRST' ] && [ ! -e '$WS/kept.txt' ]"
+docker compose -f "$COMPOSE" kill agent >/dev/null 2>&1
+for _ in $(seq 1 60); do [ -e "$STATE" ] || break; sleep 1; done
+check "hdf destroys it without a person" gone
+check "the record says why" sh -c "grep '$ID' '$RECORD' | grep -q container_stopped"
+
+echo "== a session of the agent, to its end"
+unset COMPOSE_PROJECT_NAME
+check "it starts on origin's base branch, ends by itself and is destroyed" env HDF_E2E_PROJECT="$P" "$WORK/hdf.test" -test.run TestSessionOnDocker -test.v
 check "remove" "$HDF" project remove --dir "$P" --drop-data --restore-env --drop-work
 check ".env back in the project" sh -c "test -f '$P/.env' && ! test -L '$P/.env' && grep -q dev-only-secret '$P/.env'"
 check_not "the stack's volumes are gone" sh -c "docker volume ls -q | grep -q '^hdf-$NAME'"

@@ -3,6 +3,7 @@ package watch
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -503,5 +504,22 @@ func TestOutsideHDF(t *testing.T) {
 	}
 	if got := ansi.Strip(StateText(out, NewTheme(false))); got != "outside HDF · tracker: planned" {
 		t.Fatalf("state text: %q", got)
+	}
+}
+
+func TestReadActivityOfEveryEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	for f, ts := range map[string]string{".hdf/activity": "2", ".hdf/environments/b/activity": "3", ".hdf/environments/a/activity": "1"} {
+		p := filepath.Join(dir, f)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "ABC-15.jsonl"), []byte(`{"ts":`+ts+`,"ev":"pre"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := ReadActivity(dir, "ABC-15")
+	if len(got) != 3 || got[0].TS != 1 || got[2].TS != 3 {
+		t.Fatalf("activity %+v", got)
 	}
 }

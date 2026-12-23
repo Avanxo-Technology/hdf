@@ -46,8 +46,9 @@ Dockerfile cannot change the firewall.
 ## compose.yml
 
 A Compose file with the project's services: its database, cache, CMS. hdf
-includes it in the agent's stack (`hdf-<project>`), so each project has its
-own services and volumes, and the agent reaches them by service name. The
+includes it in the stack of each agent environment, so each environment has its
+own services and new, empty volumes, and the agent reaches them by service name.
+hdf deletes them at the end: load test data with [`seed`](#seed). The
 firewall lets the agent through to these services and to nothing else on the
 machine.
 
@@ -60,11 +61,13 @@ The `x-hdf-agent` section says what the agent needs:
 | --- | --- | --- |
 | `port` | number | the port the project's app listens on in the agent. hdf publishes it on a free local port (`http://localhost:<port>`) and sets `HDF_APP_PORT` |
 | `environment` | map | variables for the agent, such as the services' addresses. Names that start with `HDF_`, `ANTHROPIC_` or `CLAUDE_` are hdf's. A value can use `${HDF_APP_PORT}` |
-| `volumes` | list | `name:/home/agente/path`: named volumes declared under `volumes:`, for caches that must outlive the container. Not folders of this machine, not `/home/agente/.claude` |
+| `volumes` | list | `name:/home/agente/path`: named volumes declared under `volumes:`, for what `prepare` fetches. They are new in each environment. Not folders of this machine, not `/home/agente/.claude` |
 | `depends_on` | list | services of this file that start before the agent |
-| `prepare` | list | a command that `hdf agent up` runs before the agent starts, in a one-off agent container **without** the firewall, such as fetching dependencies from a registry the agent cannot reach |
+| `prepare` | list | a command that hdf runs before the agent starts, in a container **without** the firewall, the agent's keys or its Claude login, such as fetching dependencies from a registry the agent cannot reach |
 
-hdf refuses a file with a service named `agent` (it is hdf's), and the
+hdf refuses a file with a service named `agent` or `prepare` (they are hdf's),
+volumes or networks with `name` or `external` (each environment has its own),
+an `include`, and the
 `x-hdf-agent` values the table does not allow.
 
 The project's services run with the rights the file gives them, outside the
@@ -78,7 +81,8 @@ the developer's `.env`.
 ## seed
 
 An executable script that `hdf project seed [ARG...]` runs on this machine,
-with its arguments. It gets:
+with its arguments, into the running environment. `hdf agent up --seed` and
+`hdf agent run --seed` run it without arguments in each new one. It gets:
 
 | Variable | |
 | --- | --- |
@@ -86,6 +90,7 @@ with its arguments. It gets:
 | `HDF_COMPOSE_FILE` | the stack's compose file |
 | `HDF_ENGINE` | the container engine's command, such as `docker` |
 | `HDF_WORKSPACE` | the agent's folder |
+| `COMPOSE_PROJECT_NAME` | the environment's compose project: `compose -f "$HDF_COMPOSE_FILE"` uses it |
 
 ```sh
 #!/bin/sh
@@ -153,7 +158,7 @@ x-hdf-agent:
     REDIS_URL: redis://redis:6379/0
     CMS_URL: http://cms:80
     SITE_URL: "http://localhost:${HDF_APP_PORT}"
-  # Go modules outlive the container.
+  # prepare fills it before the agent starts.
   volumes: ["gomod:/home/agente/go"]
   depends_on: [mongo, redis, cms]
   # proxy.golang.org sends downloads to storage.googleapis.com, which the

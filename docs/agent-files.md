@@ -1,8 +1,9 @@
 # Agent files
 
 A project tells hdf what its agent needs in `hdf/agent/`. People write these
-files and commit them; the agent cannot change them (the HDF core's guard
-protects `hdf/`). `hdf project init` reads them and generates
+files and commit them. The HDF core's guard stops Claude from changing `hdf/`,
+but not a program that the agent runs: with `agent_workspace: checkout`, look
+at the changes in `hdf/`. `hdf project init` reads them and generates
 `.devcontainer/`.
 
 | File | | |
@@ -60,12 +61,36 @@ The `x-hdf-agent` section says what the agent needs:
 | Key | | |
 | --- | --- | --- |
 | `port` | number | the port the project's app listens on in the agent. hdf publishes it on a free local port (`http://localhost:<port>`) and sets `HDF_APP_PORT` |
-| `environment` | map | variables for the agent, such as the services' addresses. Names that start with `HDF_`, `ANTHROPIC_` or `CLAUDE_` are hdf's. A value can use `${HDF_APP_PORT}` |
+| `environment` | map | variables for the agent, such as the services' addresses. Names that start with `HDF_`, `ANTHROPIC_` or `CLAUDE_`, and `NODE_EXTRA_CA_CERTS`, are hdf's. A value can use `${HDF_APP_PORT}` |
 | `volumes` | list | `name:/home/agente/path`: named volumes declared under `volumes:`, for what `prepare` fetches. They are new in each environment. Not folders of this machine, not `/home/agente/.claude` |
 | `depends_on` | list | services of this file that start before the agent |
-| `prepare` | list | a command that hdf runs before the agent starts, in a container **without** the firewall, the agent's keys or its Claude login, such as fetching dependencies from a registry the agent cannot reach |
+| `prepare` | list | a command that hdf runs before the agent starts, in a container **without** the firewall and the agent's keys, such as fetching dependencies from a registry the agent cannot reach |
 
-hdf refuses a file with a service named `agent` or `prepare` (they are hdf's),
+A service can use these fields: `image`, `build`, `command`, `entrypoint`,
+`environment`, `env_file`, `volumes`, `networks`, `ports`, `expose`,
+`depends_on`, `healthcheck`, `restart`, `user`, `working_dir`, `tmpfs`,
+`shm_size`, `ulimits`, `init`, `platform`, `labels`, `logging`,
+`stop_grace_period`, `stop_signal`, `mem_limit`, `mem_reservation`,
+`memswap_limit`, `cpus`, `pids_limit`, `read_only`, `cap_drop`, `hostname`,
+`pull_policy`, `tty` and `stdin_open`. Others, such as `privileged`,
+`network_mode`, `pid`, `extends` or `secrets`, could reach the agent's keys or
+this machine, and hdf refuses them.
+
+The file can have `services`, `volumes`, `networks` and `x-hdf-agent`, in one
+YAML document. `build` takes `context`, `dockerfile`, `dockerfile_inline`,
+`args`, `target`, `labels`, `shm_size`, `platforms`, `pull` and `no_cache`.
+A volume takes `labels` and `driver: local`; a network takes `labels`,
+`driver: bridge`, `internal`, `ipam` and `enable_ipv6`. Declare each volume and
+network that a service uses.
+
+The folders and files that a service uses must be in the project, with a path
+relative to `hdf/agent/` and without variables. The variables of your terminal
+are not available in this file, nor to the engine's credential helpers: if a
+private image needs one, such as `AWS_PROFILE`, pull the image first.
+
+hdf refuses a file with a service named `agent`, `prepare` or `hdf-keys`, a
+volume named `claude` or `hdf-keys-ca`, or a network named `hdf-keys` (they are
+hdf's),
 volumes or networks with `name` or `external` (each environment has its own),
 an `include`, and the
 `x-hdf-agent` values the table does not allow.

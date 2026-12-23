@@ -86,9 +86,6 @@ hdf project seed          # test data, when the project has hdf/agent/seed
 hdf agent down            # ends the environment and destroys it
 ```
 
-With `isolation.agent_auth: session` and no token, sign the agent in once:
-`hdf agent login`.
-
 ## 7. First task
 
 In Claude Code on your machine: `/hdf-tools:hdf-plan <TICKET>`. Claude

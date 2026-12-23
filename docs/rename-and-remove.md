@@ -8,9 +8,8 @@ Change `meta.name` in `hdf/profile.yml`, then:
 hdf project init --rename
 ```
 
-A new name is a new agent stack: new database users, ports and Claude login.
-`--rename` copies the agent's keys. Sign the agent in to Claude again if it
-used `hdf agent login`. The old stack stays until you remove it:
+A new name is a new agent stack: new volumes and ports.
+`--rename` copies the agent's keys. The old stack stays until you remove it:
 
 ```
 hdf project remove --name <old-name>
@@ -20,7 +19,7 @@ hdf project remove --name <old-name>
 
 ```
 hdf agent down
-hdf project remove --restore-env            # keeps the Claude login and the volumes of an earlier hdf
+hdf project remove --restore-env            # keeps the volumes of an earlier hdf
 hdf project remove --restore-env --drop-data # also deletes them
 ```
 

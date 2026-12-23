@@ -218,18 +218,22 @@ func TestInitFullAndIdempotent(t *testing.T) {
 	compose := read(t, filepath.Join(dc, "compose.yml"))
 	for _, want := range []string{"name: hdf-site-a", "include:\n  - ../hdf/agent/compose.yml", "context: ../hdf/agent",
 		"HDF_AGENT_BASE: ${HDF_AGENT_BASE:?run hdf project init}", `user: "0:0"`, `entrypoint: ["/usr/local/bin/hdf-entrypoint.sh"]`,
-		"./base/hdf-entrypoint.sh:/usr/local/bin/hdf-entrypoint.sh:ro", `HDF_INTERNAL_HOSTS: "db"`, "depends_on: [db]",
+		"./base/hdf-entrypoint.sh:/usr/local/bin/hdf-entrypoint.sh:ro", `HDF_INTERNAL_HOSTS: "db"`, "db: { condition: service_started }", "hdf-keys: { condition: service_healthy }",
 		`DATABASE_URL: "postgres://postgres:agent-only@db:5432/postgres"`, `APP_URL: "http://localhost:${HDF_APP_PORT}"`,
 		"- cache:/home/agente/.cache/tool", "127.0.0.1:${HDF_APP_PORT:?run hdf project init}:8080",
 		"${HDF_WORKSPACE:?start the agent with hdf agent up or hdf agent run}/.git/hooks:/workspace/.git/hooks:ro",
-		"HDF_ENVIRONMENT_ID: ${HDF_ENVIRONMENT_ID:-}", "name: hdf-site-a_claude\n    external: true"} {
+		"HDF_ENVIRONMENT_ID: ${HDF_ENVIRONMENT_ID:-}", "- hdf-keys-ca:/etc/hdf/keys:ro"} {
 		if !strings.Contains(compose, want) {
 			t.Fatalf("compose.yml lacks %q:\n%s", want, compose)
 		}
 	}
-	// The step without the firewall gets no key and no Claude login.
+	// Only hdf-keys gets the keys.
+	if strings.Count(compose, "HDF_AGENT_ENV") != 1 || strings.Index(compose, "HDF_AGENT_ENV") < strings.Index(compose, "\n  hdf-keys:\n") {
+		t.Fatalf("the keys:\n%s", compose)
+	}
+	// The step without the firewall gets no key and no Claude files.
 	_, prepare, _ := strings.Cut(compose, "\n  prepare:\n")
-	prepare, _, _ = strings.Cut(prepare, "\nvolumes:\n")
+	prepare, _, _ = strings.Cut(prepare, "\n  hdf-keys:\n")
 	if !strings.Contains(prepare, "cache:/home/agente/.cache/tool") || strings.Contains(prepare, "env_file") || strings.Contains(prepare, ".claude") {
 		t.Fatalf("prepare service:\n%s", prepare)
 	}

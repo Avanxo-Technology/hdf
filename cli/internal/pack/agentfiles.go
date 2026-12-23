@@ -2,8 +2,10 @@ package pack
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -61,17 +63,20 @@ type rawAgentCompose struct {
 }
 
 var (
-	volumeNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*$`)
+	volumeNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]+$`)
 	serviceRE    = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
 	envNameRE    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	fromBaseRE   = regexp.MustCompile(`(?i)^FROM\s+\$\{?HDF_AGENT_BASE\}?(\s|$)`)
 )
 
 // reservedEnv are prefixes of variables hdf sets in the agent container.
-var reservedEnv = []string{"HDF_", "ANTHROPIC_", "CLAUDE_"}
+var reservedEnv = []string{"HDF_", "ANTHROPIC_", "CLAUDE_", "NODE_EXTRA_CA_CERTS"}
+
+// keysService is the container with the agent's keys, and its network.
+const keysService = "hdf-keys"
 
 // reservedVolumes are the agent's own volumes.
-var reservedVolumes = []string{claudeVolume}
+var reservedVolumes = []string{claudeVolume, "hdf-keys-ca"}
 
 // ReadAgentSpec reads and checks the project's agent files. A problem in
 // them is an error: hdf must not start an agent from files it does not
@@ -89,6 +94,19 @@ func ReadAgentSpec(dir string) (AgentSpec, error) {
 		return spec, err
 	}
 	spec.HasCompose = true
+	// Compose merges every document of the file, and hdf would check only one.
+	docs := yaml.NewDecoder(bytes.NewReader(b))
+	for n := 0; ; n++ {
+		var doc yaml.Node
+		if err := docs.Decode(&doc); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return spec, fmt.Errorf("%s: %w", agentCompose, err)
+		}
+		if n > 0 {
+			return spec, fmt.Errorf("%s: the file has more than one YAML document (---); use one", agentCompose)
+		}
+	}
 	var raw rawAgentCompose
 	if err := yaml.Unmarshal(b, &raw); err != nil {
 		return spec, fmt.Errorf("%s: %w", agentCompose, err)
@@ -97,7 +115,7 @@ func ReadAgentSpec(dir string) (AgentSpec, error) {
 		return fmt.Errorf("%s: %s", agentCompose, fmt.Sprintf(format, a...))
 	}
 	for name := range raw.Services {
-		if name == "agent" || name == "prepare" {
+		if name == "agent" || name == "prepare" || name == keysService {
 			return spec, bad("the service %s is hdf's; declare what the agent needs under x-hdf-agent", name)
 		}
 		if !serviceRE.MatchString(name) {
@@ -109,15 +127,41 @@ func ReadAgentSpec(dir string) (AgentSpec, error) {
 	if raw.Include != nil {
 		return spec, bad("include is not supported: hdf reads the services, volumes and networks from this file only")
 	}
+	var top map[string]any
+	if err := yaml.Unmarshal(b, &top); err != nil {
+		return spec, bad("%v", err)
+	}
+	if err := onlyFields("the file", top, composeFields); err != nil {
+		return spec, bad("%v", err)
+	}
+	if err := checkServices(dir, raw.Services, raw.Networks, raw.Volumes); err != nil {
+		return spec, bad("%v", err)
+	}
 	// Each environment has volumes and networks of its own, and hdf deletes
 	// them at the end: one with a fixed name would be shared.
 	for kind, set := range map[string]map[string]any{"volumes": raw.Volumes, "networks": raw.Networks} {
 		for name, v := range set {
+			if name == keysService || slices.Contains(reservedVolumes, name) && kind == "volumes" {
+				return spec, bad("%s: %s is the agent's own name; use another one", kind, name)
+			}
+			if !volumeNameRE.MatchString(name) {
+				return spec, bad("%s: %q: use two or more lowercase letters, digits, dots, dashes and underscores", kind, name)
+			}
 			m, _ := v.(map[string]any)
 			for _, k := range []string{"name", "external"} {
 				if _, ok := m[k]; ok {
 					return spec, bad("%s: %s has %s: it would be shared between environments; leave it out", kind, name, k)
 				}
+			}
+			allowed := volumeFields
+			if kind == "networks" {
+				allowed = networkFields
+			}
+			if d, ok := m["driver"]; ok && d != map[string]any{"volumes": "local", "networks": "bridge"}[kind] {
+				return spec, bad("%s: %s: driver %v is not supported", kind, name, d)
+			}
+			if err := onlyFields(kind+": "+name, m, allowed); err != nil {
+				return spec, bad("%v", err)
 			}
 		}
 	}

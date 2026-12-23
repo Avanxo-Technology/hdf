@@ -151,6 +151,9 @@ In the container:
 - a firewall, set by root at start, allows only Anthropic, the forge, the
   tracker's hosts, the project's services and the hosts the profiles name
   ([The agent's firewall](firewall.md));
+- it has placeholders in place of its keys; the `hdf-keys` container adds each
+  key to the requests for its hosts
+  ([Keys](keys.md#how-the-agent-uses-its-keys));
 - the plugins and adapters are mounted read-only from `~/.config/hdf`;
 - the agent reaches the tracker only through `hdf task`; it gets no tracker
   MCP server, which could post public comments;

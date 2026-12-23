@@ -64,7 +64,31 @@ func TestReadAgentSpecRefuses(t *testing.T) {
 		{"a mode", baseDockerfile, compose("x-hdf-agent: { volumes: [\"cache:/home/agente/x:ro\"] }"), "without a mode"},
 		{"a path that leaves the home", baseDockerfile, compose("x-hdf-agent: { volumes: [\"cache:/home/agente/../../etc\"] }"), "must be in /home/agente"},
 		{"the Claude login", baseDockerfile, compose("x-hdf-agent: { volumes: [\"cache:/home/agente/.claude\"] }"), "not .claude"},
-		{"the agent's own volume", baseDockerfile, "volumes: { claude: {} }\nx-hdf-agent: { volumes: [\"claude:/home/agente/x\"] }\n", "the agent's own volume"},
+		{"the keys' service", baseDockerfile, "services: { hdf-keys: { image: x } }\n", "hdf-keys is hdf's"},
+		{"the keys file", baseDockerfile, "services: { db: { image: x, env_file: ['${HDF_AGENT_ENV}'] } }\n", "without variables"},
+		{"the keys file as a volume", baseDockerfile, "services: { db: { image: x, volumes: ['${HDF_AGENT_ENV}:/k:ro'] } }\n", "has a variable"},
+		{"a folder of this machine", baseDockerfile, "services: { db: { image: x, volumes: ['/var/run/docker.sock:/s'] } }\n", "relative to hdf/agent"},
+		{"a folder outside the project", baseDockerfile, "services: { db: { image: x, volumes: ['../../../x:/x'] } }\n", "leads out of the project"},
+		{"a bind in the long form", baseDockerfile, "services: { db: { image: x, volumes: [{ type: bind, source: ~/.config, target: /x }] } }\n", "relative to hdf/agent"},
+		{"the keys' network from a service", baseDockerfile, "services: { db: { image: x, networks: [hdf-keys] } }\n", "declare hdf-keys"},
+		{"the keys' processes", baseDockerfile, "services: { db: { image: x, pid: 'service:hdf-keys' } }\n", "pid is not supported"},
+		{"the keys' ports", baseDockerfile, "services: { db: { image: x, network_mode: 'service:hdf-keys' } }\n", "network_mode is not supported"},
+		{"the keys' volumes", baseDockerfile, "services: { db: { image: x, volumes_from: [hdf-keys] } }\n", "volumes_from is not supported"},
+		{"hdf's own service", baseDockerfile, "services: { db: { image: x, extends: { file: ../../.devcontainer/compose.yml, service: hdf-keys } } }\n", "extends is not supported"},
+		{"a privileged service", baseDockerfile, "services: { db: { image: x, privileged: true } }\n", "privileged is not supported"},
+		{"a second document", baseDockerfile, "services: { db: { image: x } }\n---\nservices: { db: { pid: 'service:hdf-keys' } }\n", "more than one YAML document"},
+		{"a variable as a network", baseDockerfile, "services: { db: { image: x, networks: ['${N:-hdf-keys}'] } }\nnetworks: { '${N:-hdf-keys}': {} }\n", "networks"},
+		{"the agent's volumes in a service", baseDockerfile, "services: { db: { image: x, volumes: ['hdf-keys-ca:/a'] } }\n", "declare hdf-keys-ca"},
+		{"the same in the long form", baseDockerfile, "services: { db: { image: x, volumes: [{ type: volume, source: claude, target: /a }] } }\n", "declare claude"},
+		{"a drive as a volume", baseDockerfile, "services: { db: { image: x, volumes: ['c:/etc:/a'] } }\nvolumes: { c: {} }\n", "volumes"},
+		{"a Dockerfile of this machine", baseDockerfile, "services: { db: { build: { context: ., dockerfile: /etc/hosts } } }\n", "relative to the context"},
+		{"a Dockerfile outside the project", baseDockerfile, "services: { db: { build: { context: ../.., dockerfile: ../x } } }\n", "leads out of the project"},
+		{"a volume driver", baseDockerfile, "volumes: { v1: { driver: nfs } }\n", "driver nfs is not supported"},
+		{"a file as a secret", baseDockerfile, "secrets: { k: { file: /x } }\n", "secrets is not supported"},
+		{"a volume on a folder", baseDockerfile, "volumes: { v1: { driver_opts: { device: /x } } }\n", "driver_opts is not supported"},
+		{"the keys' network", baseDockerfile, "networks: { hdf-keys: {} }\n", "the agent's own"},
+		{"the keys' certificate", baseDockerfile, "volumes: { hdf-keys-ca: {} }\n", "the agent's own"},
+		{"the agent's own volume", baseDockerfile, "volumes: { claude: {} }\nx-hdf-agent: { volumes: [\"claude:/home/agente/x\"] }\n", "the agent's own"},
 		{"an undeclared volume", baseDockerfile, "x-hdf-agent: { volumes: [\"other:/home/agente/x\"] }\n", "declare the volume other"},
 		{"an unknown service", baseDockerfile, "x-hdf-agent: { depends_on: [db] }\n", "db is not a service"},
 		{"a port out of range", baseDockerfile, "x-hdf-agent: { port: 70000 }\n", "is not a port"},
@@ -75,5 +99,23 @@ func TestReadAgentSpecRefuses(t *testing.T) {
 				t.Fatalf("err %v, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+func TestReadAgentSpecAcceptsCommonFiles(t *testing.T) {
+	dir := agentFiles(t, baseDockerfile, `---
+services:
+  db:
+    image: postgres:17
+    volumes: ["data:/data", "./init:/init:ro", "/cache", { type: volume, source: data, target: /x }]
+    networks: [back, default]
+    env_file: [db.env]
+  cms:
+    build: { context: ../.., dockerfile: deploy/Dockerfile.cms }
+volumes: { data: { driver: local } }
+networks: { back: { driver: bridge } }
+`)
+	if _, err := ReadAgentSpec(dir); err != nil {
+		t.Error(err)
 	}
 }

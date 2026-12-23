@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,13 +19,15 @@ import (
 	"github.com/Avanxo-Technology/hdf/cli/internal/sys"
 )
 
-// fakeDocker records each call, and answers from files in $FAKE: ps (the
+// fakeDocker records each call, and answers from files in its folder: ps (the
 // agent runs), state (the session), exec-fails, left (a volume that cannot be
 // removed), save-fails, no-image, down (the engine does not answer).
 const fakeDocker = `#!/bin/sh
+FAKE=$(dirname "$0")
 echo "$*" >>"$FAKE/calls"
 [ -f "$FAKE/down" ] && exit 1
 case "$*" in
+  *service=hdf-keys*) [ -f "$FAKE/no-keys" ] || echo k1 ;;
   "ps -q"*status=running*) [ -f "$FAKE/ps" ] && echo c1 ;;
   info*) cat "$FAKE/engine" 2>/dev/null ;;
   "image inspect"*) [ -f "$FAKE/no-image" ] && exit 1 ;;
@@ -40,7 +43,6 @@ exit 0
 func testStack(t *testing.T) (*composeStack, string, *bytes.Buffer) {
 	t.Helper()
 	fake, dir := t.TempDir(), t.TempDir()
-	t.Setenv("FAKE", fake)
 	t.Setenv("HDF_CONFIG_DIR", t.TempDir())
 	bin := filepath.Join(fake, "docker")
 	if err := os.WriteFile(bin, []byte(fakeDocker), 0o755); err != nil {
@@ -64,7 +66,7 @@ func testStack(t *testing.T) (*composeStack, string, *bytes.Buffer) {
 	}
 	env.Deadline = time.Now().Add(time.Hour)
 	env.Log = "/workspace/.hdf/runs/x.log"
-	env.Limits, env.KeepLogin, env.Started, env.Supervised = s.setup.Limits, true, true, true
+	env.Limits, env.Started, env.Supervised = s.setup.Limits, true, true
 	if err := os.MkdirAll(filepath.Join(env.Workspace, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -265,6 +267,22 @@ func TestDownAsksTheSupervisor(t *testing.T) {
 }
 
 // A busy engine is no sign that the session ended.
+// The agent cannot work without its keys, but a session that ended has its
+// own result.
+func TestSupervisorEndsWithoutTheKeys(t *testing.T) {
+	for state, want := range map[string]string{"running": agentenv.Gone, "exit 0": agentenv.Completed} {
+		s, fake, _ := testStack(t)
+		put(t, fake, "ps", "")
+		put(t, fake, "no-keys", "")
+		put(t, fake, "state", state)
+		s.env.Keys, s.env.Log = "[]", "x.jsonl"
+		s.env.Deadline = time.Now().Add(5 * time.Second)
+		if reason, _ := s.awaitEnd(context.Background(), time.Millisecond, 5*time.Millisecond); reason != want {
+			t.Errorf("%s: ended: %s, want %s", state, reason, want)
+		}
+	}
+}
+
 func TestSupervisorIgnoresFailedChecks(t *testing.T) {
 	s, fake, _ := testStack(t)
 	put(t, fake, "ps", "")
@@ -493,31 +511,6 @@ func TestDownDuringCreation(t *testing.T) {
 	}
 }
 
-// hdf agent login was killed: the next command cleans it, without a record.
-func TestInterruptedLogin(t *testing.T) {
-	s, fake, _ := testStack(t)
-	s.env.Role, s.env.Started, s.env.Supervised = agentenv.LoginRole, false, false
-	if err := s.env.Save(); err != nil {
-		t.Fatal(err)
-	}
-	env := *s.env
-	if err := os.MkdirAll(env.Output(), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	s.lock.Release()
-	if err := s.claim(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range []string{env.Workspace, env.Output()} {
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Fatalf("%s stays", p)
-		}
-	}
-	if end, _ := agentenv.FindEnded("site", env.ID); end != nil || strings.Contains(get(t, filepath.Join(fake, "calls")), "bundle create") {
-		t.Fatal("a login has no work and no record")
-	}
-}
-
 // TestSessionOnDocker runs a session to its end on a real engine, in the
 // project that test/e2e.sh set up (HDF_E2E_PROJECT). Claude has a token that
 // is not valid, so the session ends with an error.
@@ -577,5 +570,13 @@ func TestSessionOnDocker(t *testing.T) {
 	}
 	if text := get(t, s.HostPath(&env, log)); text == "" {
 		t.Fatal("the log must outlive the environment")
+	}
+}
+
+// Compose gives a service any variable that it names.
+func TestEngineEnvironLeavesThePersonsKeysOut(t *testing.T) {
+	got := engineEnviron([]string{"PATH=/bin", "HDF_PLANE_TOKEN=x", "GH_TOKEN=x", "DOCKER_HOST=unix:///s", "DOCKER_AUTH_CONFIG=x", "https_proxy=p", "LC_ALL=C"})
+	if want := []string{"PATH=/bin", "DOCKER_HOST=unix:///s", "https_proxy=p", "LC_ALL=C"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 }

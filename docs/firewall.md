@@ -71,10 +71,12 @@ the same way and follows the same rule.
 At start, the container's entrypoint runs as root once. It reads hdf's base
 list and `.devcontainer/allowlist.txt`, adds the forge's, the tracker's and
 the project's services, and starts a local DNS that resolves only those
-hosts and adds each address it gets to the firewall. Then it hands over to
+hosts and adds each address it gets to the firewall. The hosts that take a key
+of the agent lead to the `hdf-keys` container
+([Keys](keys.md#how-the-agent-uses-its-keys)). Then it hands over to
 the user `agente`, who has no sudo and runs with `no-new-privileges`, so it
 cannot change the firewall, the DNS or the list.
 
 `hdf agent up` runs the project's `prepare` command (`hdf/agent/compose.yml`)
-in a container without the firewall, the agent's keys or its Claude login,
+in a container without the firewall or the agent's keys,
 before the agent starts: use it to fetch dependencies from hosts the agent itself does not need.

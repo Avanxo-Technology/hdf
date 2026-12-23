@@ -28,8 +28,8 @@ as they are.
 When it asks for keys: the agent's keys live on each machine
 (`~/.config/hdf/projects/<project>/agent.env`) and never in git. Get them as
 in [Keys](keys.md). A GitHub or tracker token from another machine works
-too, if its owner agrees; a Claude login does not move (sign in again with
-`hdf agent login` or a new `claude setup-token`).
+too, if its owner agrees. For Claude, make a new one with
+`claude setup-token`.
 
 ## 3. Check and start
 

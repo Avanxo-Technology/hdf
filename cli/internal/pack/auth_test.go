@@ -24,18 +24,10 @@ func answers(t *testing.T, a ...string) func(string, bool) (string, error) {
 	}
 }
 
-func noLogin(t *testing.T, logged bool) {
-	t.Helper()
-	old := claudeLogin
-	claudeLogin = func(string, string) bool { return logged }
-	t.Cleanup(func() { claudeLogin = old })
-}
-
 const sessionOrg = orgProfile + "  agent_auth: session\n"
 
 func TestInitRecordsAgentAuthAndChecksSession(t *testing.T) {
 	g, _, out := setup(t)
-	noLogin(t, false)
 	ctx := context.Background()
 	dir := profiledProject(t, sessionOrg, projectProfile)
 
@@ -46,7 +38,7 @@ func TestInitRecordsAgentAuthAndChecksSession(t *testing.T) {
 		t.Fatal("init must record the choice in the project profile")
 	}
 	all := strings.Join(problems, "\n")
-	if !strings.Contains(all, "GH_TOKEN, HDF_FAKE_TOKEN missing") || !strings.Contains(all, "no Claude login") || strings.Contains(all, keyAPI) {
+	if !strings.Contains(all, "GH_TOKEN, HDF_FAKE_TOKEN, CLAUDE_CODE_OAUTH_TOKEN missing") || strings.Contains(all, keyAPI) {
 		t.Fatalf("problems %q", problems)
 	}
 	if !strings.Contains(out.String(), "claude setup-token") {
@@ -57,20 +49,17 @@ func TestInitRecordsAgentAuthAndChecksSession(t *testing.T) {
 		t.Fatalf("agent.env for session:\n%s", env)
 	}
 
-	// A login inside the container is enough without a token.
-	setKeys(t, "site-a", map[string]string{keyForge: "gh", keyTracker: "pl"})
-	noLogin(t, true)
+	setKeys(t, "site-a", map[string]string{keyForge: "gh", keyTracker: "pl", keyOAuth: "oauth"})
 	if err := Check(dir); err != nil {
-		t.Fatalf("login in the volume: %v", err)
+		t.Fatal(err)
 	}
-	// An Anthropic key would win over the subscription: the check fails.
+	// The profile asks for the subscription: an Anthropic key fails the check.
 	setKeys(t, "site-a", map[string]string{keyAPI: "sk-ant"})
 	if p := notReady(t, Check(dir)); len(p) != 1 || !strings.Contains(p[0], "remove ANTHROPIC_API_KEY") {
 		t.Fatalf("problems %q", p)
 	}
 
 	// hdf project keys offers to remove it and takes a token.
-	noLogin(t, false)
 	g.Ask = answers(t, "", "", "oauth-token", "y")
 	out.Reset()
 	if err := g.Keys(KeysOptions{Dir: dir, All: true}); err != nil {
@@ -114,7 +103,7 @@ func TestInitNameFromProfileAndRename(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := g.Init(ctx, InitOptions{Dir: dir})
-	if err == nil || !strings.Contains(err.Error(), "--rename") || !strings.Contains(err.Error(), "Claude login") {
+	if err == nil || !strings.Contains(err.Error(), "--rename") {
 		t.Fatalf("rename without --rename: %v", err)
 	}
 	if n, _ := ProjectName(dir, ""); n != "site-a" {

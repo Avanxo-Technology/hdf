@@ -182,11 +182,11 @@ func (g *Project) Init(ctx context.Context, o InitOptions) error {
 	}
 	if len(agent.Header) == 0 {
 		agent.Header = []string{
-			"# Agent credentials of " + name + " (hdf): read only by the agent container.",
+			"# Agent credentials of " + name + " (hdf): the agent gets placeholders, never these values.",
 			"# Add or change the agent's keys with: hdf project keys",
 		}
 	}
-	for _, k := range agentKeys(setup.AgentAuth, forge.TokenEnv, desc.TokenEnv) {
+	for _, k := range agentKeys(setup, forge, desc) {
 		agent.Keep(k)
 	}
 	// Commits made by the agent carry its own name, apart from the people's
@@ -200,7 +200,7 @@ func (g *Project) Init(ctx context.Context, o InitOptions) error {
 		agent.Default(k+"_EMAIL", email)
 	}
 	if oldName != "" {
-		if err := copyAgentKeys(oldName, agent, keyAPI, keyOAuth, forge.TokenEnv, desc.TokenEnv); err != nil {
+		if err := copyAgentKeys(oldName, agent, append(agentKeys(setup, forge, desc), keyAPI, keyOAuth, keyQA)...); err != nil {
 			return err
 		}
 	}
@@ -274,7 +274,7 @@ func (g *Project) Init(ctx context.Context, o InitOptions) error {
 	g.say("  review and commit the .devcontainer/ files on this branch")
 	if oldName != "" {
 		g.say("")
-		g.say("  renamed from %s: the agent stack, port and Claude login of %s stay until you run:", oldName, oldName)
+		g.say("  renamed from %s: the agent stack and port of %s stay until you run:", oldName, oldName)
 		g.say("    hdf project remove --name %s --dir %s", oldName, dir)
 	}
 	// 7. Init succeeds only when the agent can start (hdf project check). At a
@@ -321,7 +321,7 @@ func initName(dir string, o InitOptions) (name, oldName string, err error) {
 	}
 	if !o.Rename {
 		return "", "", fmt.Errorf("this checkout is set up as %s, and the name is now %s (--name or meta.name in hdf/profile.yml). "+
-			"A new name makes a new agent stack: new volumes, a new port and a new Claude login (the login in the old volume stays behind). "+
+			"A new name makes a new agent stack: new volumes and a new port. "+
 			"Run again with --rename to move to %s (the agent's keys are copied), or with --name %s to keep the old name", cur, name, name, cur)
 	}
 	return name, cur, nil
@@ -356,7 +356,7 @@ func (g *Project) recordAgentAuth(dir string, setup *config.Setup, flag string) 
 		auth = setup.AgentAuth
 		if g.Ask != nil {
 			g.say("How does this project's agent sign in to Claude (isolation.agent_auth)?")
-			g.say("  %-8s a Claude subscription: a token from `claude setup-token`, or a login in the agent's container", config.AuthSession)
+			g.say("  %-8s a Claude subscription: a token from `claude setup-token`", config.AuthSession)
 			g.say("  %-8s an Anthropic Console key of the client's workspace (billed per use)", config.AuthAPIKey)
 			for {
 				a, err := g.Ask(fmt.Sprintf("agent_auth [%s]: ", setup.AgentAuth), false)
@@ -539,7 +539,7 @@ func renderAgent(name, forgeName string, spec AgentSpec, hosts config.Hosts) (ma
 	}
 	files := map[string][]byte{}
 	err = fs.WalkDir(agentFS, "agent", func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || path == keysProgram {
 			return err
 		}
 		raw, err := agentFS.ReadFile(path)
@@ -705,7 +705,7 @@ func (g *Project) Remove(ctx context.Context, o RemoveOptions) error {
 		if _, err := g.R.Run(ctx, nil, e.Bin, "volume", "rm", "--force", LoginVolume(name)); err != nil {
 			return err
 		}
-		g.say("stopped the agent stack hdf-%s and removed its volumes (the services' data and the agent's Claude login)", name)
+		g.say("stopped the agent stack hdf-%s and removed its volumes (the services' data)", name)
 	} else {
 		g.say("stopped the agent stack hdf-%s (its volumes stay; --drop-data removes them)", name)
 	}

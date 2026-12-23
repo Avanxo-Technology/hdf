@@ -6,7 +6,9 @@
 #      hosts and adds each address it resolves to the firewall set, so a host
 #      that changes address stays reachable. Other names do not resolve, and
 #      the agent cannot query any other DNS server;
-#   3. drops to the unprivileged user `agente` and runs the container command.
+#   3. sends the hosts that take a key (HDF_KEY_HOSTS) to the hdf-keys
+#      container, which has the keys, and trusts its certificate;
+#   4. drops to the unprivileged user `agente` and runs the container command.
 # The agent cannot change the firewall, /etc/resolv.conf or dnsmasq: it has no
 # sudo, and no-new-privileges stops it from gaining capabilities.
 set -euo pipefail
@@ -39,6 +41,19 @@ mapfile -t ALLOWED < <(hosts | while IFS= read -r h; do
   echo "$h"
 done | sort -u)
 
+# The hosts that take a key, and the address of the container that adds it.
+read -ra KEY_HOSTS <<<"${HDF_KEY_HOSTS:-}"
+KEYS_IP=""
+if [ "${#KEY_HOSTS[@]}" -gt 0 ]; then
+  KEYS_IP=$(getent ahostsv4 hdf-keys | awk '{print $1; exit}' || true)
+  [ -n "$KEYS_IP" ] || { echo "hdf-keys: the container with the keys does not answer" >&2; exit 1; }
+fi
+has_key() {
+  local h
+  for h in "${KEY_HOSTS[@]}"; do [ "$h" = "$1" ] && return 0; done
+  return 1
+}
+
 # The DNS server the container was given (Docker's), before we replace it.
 UPSTREAM=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
 [ -n "$UPSTREAM" ] || { echo "hdf-firewall: no nameserver in /etc/resolv.conf" >&2; exit 1; }
@@ -55,6 +70,7 @@ iptables -A OUTPUT -d "$UPSTREAM" -m owner --uid-owner "$DNS_UID" -j ACCEPT
 iptables -A OUTPUT -d "$UPSTREAM" -j REJECT
 iptables -A OUTPUT -o lo -j ACCEPT
 iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+[ -z "$KEYS_IP" ] || iptables -A OUTPUT -d "$KEYS_IP" -p tcp --dport 443 -j ACCEPT
 iptables -A OUTPUT -m set --match-set "$SET" dst -j ACCEPT
 iptables -A OUTPUT -j REJECT --reject-with icmp-admin-prohibited
 if command -v ip6tables >/dev/null; then
@@ -75,7 +91,11 @@ fi
   echo "group=hdfdns"
   echo "filter-AAAA"        # IPv6 is closed: no AAAA answers to try first
   echo "address=/#/"        # names not listed below do not resolve
+  for h in "${KEY_HOSTS[@]}"; do
+    echo "address=/$h/$KEYS_IP"
+  done
   for h in "${ALLOWED[@]}"; do
+    has_key "$h" && continue
     echo "server=/$h/$UPSTREAM"
     echo "ipset=/$h/$SET"
   done
@@ -93,6 +113,7 @@ rm -f /etc/resolv.conf.hdf
 # Resolve each host once now (through dnsmasq, which fills the set); the
 # agent's own services may still be starting.
 for host in "${ALLOWED[@]}"; do
+  has_key "$host" && continue
   ips=""
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     ips=$(getent ahostsv4 "$host" | awk '{print $1}' | sort -u || true)
@@ -106,13 +127,24 @@ done
 
 echo "hdf-firewall: outbound traffic limited to the allowlist; DNS through dnsmasq"
 
+# Every program of the container trusts hdf-keys: the system's list, and
+# Chromium, which has its own (NODE_EXTRA_CA_CERTS is for Node).
+if [ -n "$KEYS_IP" ]; then
+  cp /etc/hdf/keys/ca.crt /usr/local/share/ca-certificates/hdf-keys.crt
+  update-ca-certificates >/dev/null 2>&1
+  mkdir -p /etc/chromium/policies/managed
+  jq -n --arg ca "$(grep -v CERTIFICATE /etc/hdf/keys/ca.crt | tr -d '\n')" '{CACertificates: [$ca]}' \
+    >/etc/chromium/policies/managed/hdf-keys.json
+  echo "hdf-keys: adds the agent's keys for ${KEY_HOSTS[*]}"
+fi
+
 # The agent's role, in a file only root can change: hdf task move refuses any
 # other function, even when the agent changes its own environment.
 printf '%s\n' "${HDF_AGENT_ROLE:-generator}" >/etc/hdf/role
 chmod 0644 /etc/hdf/role
 
 # The browser's settings (mcp.json reads them). With QA_BASIC_AUTH
-# (user:password, in agent.env) the browser signs in to HDF_QA_ORIGIN and to no
+# (a placeholder of user:password) the browser signs in to HDF_QA_ORIGIN and to no
 # other site, so the Evaluator, which cannot run curl, can read a QA site
 # behind basic auth. jq reads the password from the environment: it is in no
 # command line and in no message.

@@ -18,6 +18,10 @@ type Forge struct {
 	TokenHelp func(repo string) string
 	// Hosts are the forge's hosts for the agent's firewall.
 	Hosts []string
+	// KeyHosts are the hosts that take the token, on the https port.
+	KeyHosts []string
+	// BasicUser is the user that goes with the token in Basic credentials.
+	BasicUser string
 	// Image is the Dockerfile steps of the forge, run as root after the
 	// system packages: the forge's command line tool and git over HTTPS
 	// with TokenEnv (the agent has no SSH key).
@@ -33,7 +37,9 @@ var forges = map[string]Forge{
 				"    Create it at https://github.com/settings/personal-access-tokens/new. If you are not an admin of the\n" +
 				"    organization, the request waits until an admin approves it."
 		},
-		Hosts: []string{"github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com"},
+		KeyHosts:  []string{"github.com", "api.github.com", "uploads.github.com"},
+		BasicUser: "x-access-token",
+		Hosts:     []string{"github.com", "api.github.com", "codeload.github.com", "objects.githubusercontent.com"},
 		Image: `# gh from its release, not Debian (2.23): --attach (PR evidence) needs 2.99+.
 # Checksums from gh_${GH_VERSION}_checksums.txt of the release.
 ARG GH_VERSION=2.102.0

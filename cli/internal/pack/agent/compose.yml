@@ -31,14 +31,18 @@ services:
     memswap_limit: ${HDF_LIMIT_MEMORY:?start the agent with hdf agent up or hdf agent run}
     cpus: ${HDF_LIMIT_CPUS:?start the agent with hdf agent up or hdf agent run}
     pids_limit: ${HDF_LIMIT_PROCESSES:?start the agent with hdf agent up or hdf agent run}
-{{- if .Spec.DependsOn}}
-    depends_on: [{{join .Spec.DependsOn ", "}}]
+    depends_on:
+      hdf-keys: { condition: service_healthy }
+{{- range .Spec.DependsOn}}
+      {{.}}: { condition: service_started }
 {{- end}}
+    networks: [default, hdf-keys]
     cap_drop: [ALL]
     cap_add: [NET_ADMIN, NET_RAW, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
+    # A placeholder for each key. The keys are in hdf-keys only.
     env_file:
-      - ${HDF_AGENT_ENV:?run hdf project init}
+      - ${HDF_PLACEHOLDERS:?start the agent with hdf agent up or hdf agent run}
     environment:
 {{- range $k, $v := .Spec.Environment}}
       {{$k}}: {{quote $v}}
@@ -52,6 +56,9 @@ services:
       HDF_TRACKER_HOSTS: ${HDF_TRACKER_HOSTS:-}
       # The forge's hosts (repository.forge).
       HDF_FORGE_HOSTS: ${HDF_FORGE_HOSTS:-}
+      # The hosts that take a key: their name leads to hdf-keys.
+      HDF_KEY_HOSTS: ${HDF_KEY_HOSTS:-}
+      NODE_EXTRA_CA_CERTS: /etc/hdf/keys/ca.crt
       # The only site the agent's browser sends QA_BASIC_AUTH to (environments.qa.url).
       HDF_QA_ORIGIN: ${HDF_QA_ORIGIN:-}
     volumes:
@@ -72,6 +79,7 @@ services:
       - ${HDF_PLUGINS:?run hdf project init}:/opt/hdf/plugins:ro
       - ${HDF_ADAPTERS:?run hdf project init}:/opt/hdf/adapters:ro
       - claude:/home/agente/.claude
+      - hdf-keys-ca:/etc/hdf/keys:ro
 {{- range .Spec.Volumes}}
       - {{.}}
 {{- end}}
@@ -79,7 +87,7 @@ services:
     ports: ["127.0.0.1:${HDF_APP_PORT:?run hdf project init}:{{.Spec.Port}}"]
 {{- end}}
   # Runs x-hdf-agent.prepare before the agent starts, without the firewall:
-  # it has none of the agent's keys and no Claude login.
+  # it has none of the agent's keys, and hdf-keys does not run yet.
   prepare:
     image: hdf-agent-{{.Name}}
     profiles: [hdf-prepare]
@@ -103,9 +111,40 @@ services:
       - {{.}}
 {{- end}}
 
+  # Puts the agent's keys into its requests, each only for its own hosts
+  # (keys.py, which hdf writes outside this checkout). It reads HTTPS, so it makes a certificate authority for
+  # this environment: its key stays in this container's memory. Only the agent
+  # shares a network with it.
+  hdf-keys:
+    image: mitmproxy/mitmproxy:12.3.2@sha256:1287b9c8624fb66542863408db36775f990404ad3963df85557ad430057e7687
+    user: "0:0"
+    entrypoint: [mitmdump]
+    command: [--mode, "reverse:https://hdf.invalid@443", --set, confdir=/ca, --set, connection_strategy=lazy, --set, upstream_cert=false, --set, keep_host_header=true, --set, flow_detail=0, -s, /keys.py]
+    read_only: true
+    tmpfs: ["/ca:mode=0700"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    sysctls: { net.ipv4.ip_unprivileged_port_start: 0 }
+    mem_limit: 512m
+    pids_limit: 256
+    env_file:
+      - ${HDF_AGENT_ENV:?run hdf project init}
+    environment:
+      HDF_KEYS: ${HDF_KEYS:?start the agent with hdf agent up or hdf agent run}
+    networks: [hdf-keys]
+    volumes:
+      - ${HDF_KEYS_PROGRAM:?start the agent with hdf agent up or hdf agent run}:/keys.py:ro
+      - hdf-keys-ca:/public
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os, socket; os.stat('/public/ca.crt'); socket.create_connection(('127.0.0.1', 443), 2).close()"]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+
+networks:
+  hdf-keys: {}
+
 volumes:
-  # Only the Claude login outlives an environment (hdf agent login); hdf
-  # deletes everything else in this volume at each start and end.
-  claude:
-    name: hdf-{{.Name}}_claude
-    external: true
+  claude: {}
+  # The certificate of hdf-keys, without its key.
+  hdf-keys-ca: {}

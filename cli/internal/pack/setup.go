@@ -7,16 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/Avanxo-Technology/hdf/cli/internal/config"
-	"github.com/Avanxo-Technology/hdf/cli/internal/engine"
 	"github.com/Avanxo-Technology/hdf/cli/internal/sys"
 	"github.com/Avanxo-Technology/hdf/cli/tracker"
 )
@@ -27,26 +24,17 @@ const (
 	keyAPI       = "ANTHROPIC_API_KEY"
 	keyOAuth     = "CLAUDE_CODE_OAUTH_TOKEN"
 	keyQA        = "QA_BASIC_AUTH" // optional: user:password of a QA site behind basic auth
-	claudeVolume = "claude"        // compose volume with the agent's Claude login
+	claudeVolume = "claude"        // compose volume with the agent's Claude Code files
 )
 
-// agentKeys are the agent's credentials in agent.env for an agent_auth value
-// and the token variables of the forge and the tracker. With session the
-// Claude token is optional: a login inside the container (hdf agent login)
-// does the same.
-func agentKeys(auth, forgeKey, trackerKey string) []string {
-	var keys []string
-	if auth == config.AuthSession {
-		keys = []string{forgeKey, trackerKey, keyOAuth}
-	} else {
-		keys = []string{keyAPI, forgeKey, trackerKey}
+// agentKeys are the keys in agent.env without which the agent cannot start.
+func agentKeys(setup config.Setup, forge Forge, desc tracker.Description) []string {
+	keys := []string{keyAPI, forge.TokenEnv, desc.TokenEnv}
+	if setup.AgentAuth == config.AuthSession {
+		keys = []string{forge.TokenEnv, desc.TokenEnv, keyOAuth}
 	}
+	keys = append(keys, setup.KeyNames()...)
 	return slices.DeleteFunc(keys, func(k string) bool { return k == "" })
-}
-
-// requiredKeys are the keys without which the agent cannot start.
-func requiredKeys(auth, forgeKey, trackerKey string) []string {
-	return slices.DeleteFunc(agentKeys(auth, forgeKey, trackerKey), func(k string) bool { return k == keyOAuth })
 }
 
 // describeTracker asks the adapter the profile names
@@ -68,29 +56,6 @@ var describeTracker = func(setup config.Setup) (tracker.Description, error) {
 // trackerHosts is the HDF_TRACKER_HOSTS value for a tracker: its hosts, for
 // the agent's firewall.
 func trackerHosts(d tracker.Description) string { return strings.Join(d.Hosts, " ") }
-
-// claudeLogin reports whether the Claude volume of a project's agent stack
-// holds a login (hdf agent login). It looks with the agent's own image, which
-// exists once the volume does. Tests replace it.
-var claudeLogin = func(dir, project string) bool {
-	e, _, err := engine.Machine{}.Resolve()
-	if err != nil {
-		return false
-	}
-	vol := LoginVolume(project)
-	if exec.Command(e.Bin, "volume", "inspect", vol).Run() != nil {
-		return false
-	}
-	compose, _ := os.ReadFile(filepath.Join(dir, ".devcontainer", "compose.yml"))
-	m := imageRE.FindSubmatch(compose)
-	if m == nil {
-		return false
-	}
-	return exec.Command(e.Bin, "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "test",
-		"-v", vol+":/c:ro", string(m[1]), "-s", "/c/.credentials.json").Run() == nil
-}
-
-var imageRE = regexp.MustCompile(`(?m)^\s+image:\s*(\S+)`)
 
 // ProjectName is the name of the project in dir: the flag, else the name the
 // checkout is set up with (.devcontainer/.env), else meta.name of the project
@@ -210,6 +175,19 @@ func Check(dir string) error {
 		}
 	}
 
+	// hdf mounts these folders, and git does not show a change to the file.
+	for name, want := range map[string]string{
+		"HDF_AGENT_ENV": filepath.Join(config.ProjectDir(local.Values["HDF_PROJECT"]), "agent.env"),
+		"HDF_PLUGINS":   filepath.Join(config.Dir(), "plugins"),
+		"HDF_BIN":       filepath.Join(config.Dir(), "bin") + "/",
+		"HDF_ADAPTERS":  filepath.Join(config.Dir(), "adapters") + "/",
+	} {
+		got := local.Values[name]
+		if got != want && !(strings.HasSuffix(want, "/") && filepath.Clean(got) == got && strings.HasPrefix(got, want)) {
+			add(".devcontainer/.env: %s is %q, not hdf's own path: run hdf project init", name, got)
+		}
+	}
+
 	agentEnv := local.Values["HDF_AGENT_ENV"]
 	agent, err := config.ReadEnv(agentEnv)
 	if err != nil {
@@ -222,7 +200,7 @@ func Check(dir string) error {
 	if setupOK && strings.TrimSpace(agent.Values[keyQA]) != "" && local.Values["HDF_QA_ORIGIN"] != setup.QAOrigin {
 		add(".devcontainer/.env: the agent's browser signs in to %q, the profile's QA is %q: run hdf project init", local.Values["HDF_QA_ORIGIN"], setup.QAOrigin)
 	}
-	for _, k := range requiredKeys(setup.AgentAuth, forge.TokenEnv, desc.TokenEnv) {
+	for _, k := range agentKeys(setup, forge, desc) {
 		if strings.TrimSpace(agent.Values[k]) == "" {
 			empty = append(empty, k)
 		}
@@ -230,14 +208,14 @@ func Check(dir string) error {
 	if len(empty) > 0 {
 		add("%s: %s missing: run hdf project keys", agentEnv, strings.Join(empty, ", "))
 	}
-	if setup.AgentAuth == config.AuthSession {
-		switch {
-		case strings.TrimSpace(agent.Values[keyAPI]) != "":
-			// Claude Code prefers the key to the subscription and bills the Console.
-			add("%s: remove %s; the profile asks for a Claude subscription (isolation.agent_auth: session), and Claude Code would use the key", agentEnv, keyAPI)
-		case strings.TrimSpace(agent.Values[keyOAuth]) == "" && !claudeLogin(dir, local.Values["HDF_PROJECT"]):
-			add("the agent has no Claude login: run hdf project keys and paste a token from `claude setup-token`, or log in inside the container with hdf agent login")
+	if setupOK {
+		hosts, _ := config.LoadHosts(dir) // the profiles read: setupOK
+		for _, p := range keyProblems(agent, setup, forge, desc, hosts) {
+			add("%s", p)
 		}
+	}
+	if setup.AgentAuth == config.AuthSession && strings.TrimSpace(agent.Values[keyAPI]) != "" {
+		add("%s: remove %s; the profile asks for a Claude subscription (isolation.agent_auth: session)", agentEnv, keyAPI)
 	}
 
 	// The project's agent files, and the files hdf generates from them: a
@@ -315,7 +293,8 @@ func CloneWorkspace(ctx context.Context, r sys.Runner, dir, ws string) error {
 	return os.MkdirAll(filepath.Join(ws, ".git", "hooks"), 0o755)
 }
 
-// LoginVolume is the volume with the Claude login of a project's agent.
+// LoginVolume is the volume where earlier versions of hdf kept the Claude
+// login of a project's agent.
 func LoginVolume(project string) string { return "hdf-" + project + "_" + claudeVolume }
 
 // ForgeToken is the variable of the agent's forge token.

@@ -85,9 +85,6 @@ check "check passes after hdf firewall add" "$HDF" project check --dir "$P"
 echo "== agent up (builds the images the first time)"
 # A volume of the project from an earlier hdf: no environment may delete it.
 docker volume create --label "com.docker.compose.project=hdf-$NAME" "hdf-${NAME}_npm" >/dev/null
-# What an earlier execution could leave next to the Claude login.
-docker volume create "hdf-${NAME}_claude" >/dev/null
-docker run --rm -v "hdf-${NAME}_claude:/c" redis:7-alpine sh -c 'echo login > /c/.credentials.json; mkdir /c/projects; echo old > /c/projects/memory; chmod -R a+rwX /c'
 STATE=$HDF_CONFIG_DIR/projects/$NAME/environment.json
 RECORD=$HDF_CONFIG_DIR/records/$NAME.jsonl
 # The variables hdf gives the compose file, for this script's own calls.
@@ -96,6 +93,8 @@ use_environment() {
   OUT=$P/.hdf/environments/$ID
   export COMPOSE_PROJECT_NAME=$STACK HDF_ENVIRONMENT_ID=$ID HDF_WORKSPACE=$WS HDF_OUTPUT=$OUT
   export HDF_LIMIT_MEMORY=4g HDF_LIMIT_CPUS=2 HDF_LIMIT_PROCESSES=512 HDF_MAX_SECONDS=7320
+  HDF_KEYS=$(jq -r .keys "$STATE") HDF_KEY_HOSTS=$(jq -r .key_hosts "$STATE")
+  export HDF_KEYS HDF_KEY_HOSTS HDF_PLACEHOLDERS=$HDF_CONFIG_DIR/projects/$NAME/environments/$ID/agent.env HDF_KEYS_PROGRAM=$HDF_CONFIG_DIR/projects/$NAME/environments/$ID/keys.py
 }
 gone() {
   [ ! -e "$WS" ] && [ ! -e "$STATE" ] && grep -q "\"environment_destroyed\".*\"$ID\"" "$RECORD" &&
@@ -110,18 +109,47 @@ check "memory, processor and process limits" sh -c "[ \"\$(docker inspect -f '{{
 check "creation is recorded out of the agent's reach" sh -c "grep '\"environment_created\"' '$RECORD' | grep -q '$ID'"
 inside() { docker compose -f "$COMPOSE" exec -T -u agente agent sh -c "$1"; }
 code() { inside "curl -s -o /dev/null -m 8 -w '%{http_code}' $1 || true"; }
-reach() { local c; c=$(code "$2"); if [ "$c" != 000 ]; then pass "$1 ($c)"; else fail "$1"; fi; }
+reach() { local c; c=$(code "$2"); if [ "$c" != 000 ]; then pass "$1 ($c)"; else fail "$1"; why "$2"; fi; }
+# Why a host is not reachable: curl's error, the DNS answer, the firewall set,
+# the entrypoint's log, and the same request from a container with no firewall.
+why() {
+  local h=${1#*://}; h=${h%%/*}
+  {
+    inside "curl -sS -o /dev/null -m 8 $1; echo \"curl exit \$?\"; echo \"DNS: \$(getent ahostsv4 $h | cut -d' ' -f1 | sort -u | tr '\n' ' ')\""
+    docker compose -f "$COMPOSE" exec -T -u root agent sh -c 'echo "addresses in the firewall set: $(ipset list hdf-allowed | grep -cE "^[0-9]")"'
+    docker compose -f "$COMPOSE" logs --tail 15 agent hdf-keys
+    echo "without the firewall:"
+    docker run --rm --network "${COMPOSE_PROJECT_NAME}_default" --entrypoint curl "hdf-agent-$NAME" -sS -o /dev/null -m 8 -w '%{http_code}\n' "$1"
+  } 2>&1 | sed 's/^/      /' || true
+}
 blocked() { local c; c=$(code "$2"); if [ "$c" = 000 ]; then pass "$1"; else fail "$1 (HTTP $c)"; fi; }
 
 echo "== the project's files"
 check "prepare ran before up, into the agent's volume" inside "grep -qx prepared /home/agente/.npm/prepared"
-check "prepare has no key and no Claude login" inside "[ \"\$(cat /home/agente/.npm/keys) \$(cat /home/agente/.npm/login)\" = '0 0' ]"
-check "the Claude login is there, and nothing else of an earlier execution" inside "grep -qx login /home/agente/.claude/.credentials.json && [ ! -e /home/agente/.claude/projects ]"
+check "prepare has no key and no Claude files" inside "[ \"\$(cat /home/agente/.npm/keys) \$(cat /home/agente/.npm/login)\" = '0 0' ]"
+check "nothing of an earlier execution is in the agent's Claude folder" inside "[ ! -e /home/agente/.claude/memory ]"
 check "the agent knows its environment" inside "[ \"\$HDF_ENVIRONMENT_ID\" = '$ID' ]"
 check "the project's environment reaches the agent" inside "[ \"\$REDIS_HOST\" = cache ] && [ \"\$APP_URL\" = http://localhost:$APP_PORT ]"
 check "the project's service resolves by name" inside "getent hosts cache"
 check "seed" "$HDF" project seed --dir "$P" e2e-value
 check "seed wrote into the project's service" sh -c "[ \"\$(docker compose -f '$COMPOSE' exec -T cache redis-cli GET seeded | tr -d '\\r')\" = e2e-value ]"
+
+echo "== keys"
+KEYS_IMAGE=$(docker inspect -f '{{.Config.Image}}' "$(docker compose -f "$COMPOSE" ps -q hdf-keys)")
+check "the rules of the hdf-keys container" docker run --rm --network none -v "$HDF_KEYS_PROGRAM:/keys.py:ro" -v "$HERE/test/keys_test.py:/keys_test.py:ro" --entrypoint python3 "$KEYS_IMAGE" /keys_test.py
+check "the agent has a placeholder for each key" inside "[ \"\$GH_TOKEN \$HDF_PLANE_TOKEN \$CLAUDE_CODE_OAUTH_TOKEN\" = 'hdf-placeholder-GH_TOKEN hdf-placeholder-HDF_PLANE_TOKEN hdf-placeholder-CLAUDE_CODE_OAUTH_TOKEN' ]"
+for u in agente root; do
+  # The pattern is split, so that it does not find its own command line.
+  check_not "no key in the environment of any process ($u)" sh -c "docker compose -f '$COMPOSE' exec -T -u $u agent sh -c 'cat /proc/[0-9]*/environ 2>/dev/null | tr \"\\0\" \"\\n\" | grep e2e-not-a-ke[y]'"
+  check_not "no key in a file ($u)" sh -c "docker compose -f '$COMPOSE' exec -T -u $u agent grep -rIlE 'e2e-not-a-ke[y]' /etc /home /opt /run /tmp /var /workspace"
+done
+check_not "the agent has no key of the certificate authority" inside "ls /etc/hdf/keys | grep -vx ca.crt"
+said() { inside "curl -s -m 8 $1" | grep -q "$2"; }
+check "GitHub gets the project's key, and refuses this one" sh -c "[ \"\$(docker compose -f '$COMPOSE' exec -T -u agente agent sh -c 'curl -s -o /dev/null -m 8 -w \"%{http_code}\" -H \"Authorization: Bearer \$GH_TOKEN\" https://api.github.com/user')\" = 401 ]"
+check "another account's key is refused" said "-H 'Authorization: Bearer other' https://api.github.com/user" "only the project's own key"
+check "a subdomain that takes no key is refused" said "https://gist.github.com" "does not take a key"
+check "Chromium trusts hdf-keys" inside "timeout 40 chromium --headless --no-sandbox --disable-gpu --user-data-dir=/tmp/chromium --dump-dom https://api.github.com/zen 2>/dev/null | grep -q '<body'"
+check_not "the project's services do not reach the keys" sh -c "docker compose -f '$COMPOSE' exec -T cache getent hosts hdf-keys"
 
 echo "== isolation"
 check "runs as agente" sh -c "[ \"\$(docker compose -f '$COMPOSE' exec -T -u agente agent whoami)\" = agente ]"
@@ -191,15 +219,14 @@ check "agent down" "$HDF" agent down --dir "$P"
 check "nothing of the environment is left, and its end is recorded" gone
 check "commits that were not pushed are saved" sh -c "git -C '$P' fetch -q '$OUT/unpushed/commits.bundle' feature/e2e && git -C '$P' show FETCH_HEAD:kept.txt | grep -qx kept"
 check "changes that were not committed are saved" grep -q '^+loose' "$OUT/unpushed/changes.patch"
-check "only the login stays in the Claude volume" sh -c "[ \"\$(docker run --rm -v 'hdf-${NAME}_claude:/c' redis:7-alpine ls -A /c)\" = .credentials.json ]"
 check "a volume of an earlier hdf stays" docker volume inspect "hdf-${NAME}_npm"
 
-echo "== a container that stops by itself"
+echo "== the container with the keys stops by itself"
 "$HDF" agent up --dir "$P" >/dev/null 2>&1
 FIRST=$ID
 use_environment
 check "a new environment, with a new clone" sh -c "[ '$ID' != '$FIRST' ] && [ ! -e '$WS/kept.txt' ]"
-docker compose -f "$COMPOSE" kill agent >/dev/null 2>&1
+docker compose -f "$COMPOSE" kill hdf-keys >/dev/null 2>&1
 for _ in $(seq 1 60); do [ -e "$STATE" ] || break; sleep 1; done
 check "hdf destroys it without a person" gone
 check "the record says why" sh -c "grep '$ID' '$RECORD' | grep -q container_stopped"

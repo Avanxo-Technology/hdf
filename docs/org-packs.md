@@ -191,7 +191,10 @@ func newJira(cfg tracker.Config) (tracker.Tracker, error) { ... }
 Rules for an adapter:
 
 - `Describe` names the token variable (`HDF_JIRA_TOKEN`), where the token comes
-  from, the tracker's hosts and the status changes it allows.
+  from, the tracker's hosts and the status changes it allows. The token must
+  be the whole value of `Authorization` (after `Bearer` or in Basic),
+  `X-Api-Key` or `Private-Token`, over https on port 443: in the agent's
+  container it is a placeholder that `hdf-keys` replaces only there.
 - `Whoami` says whether the token is a person's or a bot's: `hdf` refuses
   specialist steps from a bot.
 - `AddNote` writes only internal notes, and fails when the tracker cannot keep

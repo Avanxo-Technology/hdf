@@ -61,7 +61,6 @@ const usage = `hdf: agent environments and task telemetry for HDF projects
                                      start the agent on a task in a new environment, without a
                                      terminal; prints its log. hdf destroys the environment at the end
   hdf agent base                     build hdf's base image of the agent
-  hdf agent login                    sign the agent's Claude Code in to a Claude subscription (agent_auth: session)
 
   hdf role use maintainer --reason TEXT [--for 2h]
                                      host only, in your own terminal: switch Claude sessions in
@@ -203,7 +202,7 @@ func runEngine(ctx context.Context, args []string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "This machine uses %s (%s).\n", e.Name, e.Label)
 		if before != "" && before != e.Name {
-			fmt.Fprintf(out, "The agents' images and volumes (their databases and Claude logins) stay in %s. The next hdf agent up builds the images in %s, with empty volumes: seed again, and run hdf agent login if the agent used it.\n", before, e.Name)
+			fmt.Fprintf(out, "The agents' images and volumes (their databases) stay in %s. The next hdf agent up builds the images in %s, with empty volumes: seed again.\n", before, e.Name)
 		}
 		if env := os.Getenv("HDF_ENGINE"); env != "" && env != e.Name {
 			fmt.Fprintf(out, "HDF_ENGINE=%s in this shell still overrides it.\n", env)
@@ -333,7 +332,7 @@ func runProject(ctx context.Context, args []string, out io.Writer) error {
 		return st.Seed(ctx, fs.Args()...)
 	case "remove":
 		var o pack.RemoveOptions
-		fs.BoolVar(&o.DropData, "drop-data", false, "also delete the stack's volumes: the services' data and the agent's Claude login")
+		fs.BoolVar(&o.DropData, "drop-data", false, "also delete the stack's volumes: the services' data")
 		fs.BoolVar(&o.RestoreEnv, "restore-env", false, "move .env back into the project")
 		fs.BoolVar(&o.DropWork, "drop-work", false, "remove the agent's own clone even when it holds work that is not pushed")
 		if err := fs.Parse(args[1:]); err != nil {
@@ -347,7 +346,7 @@ func runProject(ctx context.Context, args []string, out io.Writer) error {
 
 func runAgent(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: hdf agent up|run|down|status|shell|login|base [--dir .] [--role generator] [--task TICKET]")
+		return errors.New("usage: hdf agent up|run|down|status|shell|base [--dir .] [--role generator] [--task TICKET]")
 	}
 	fs := flag.NewFlagSet("hdf agent "+args[0], flag.ContinueOnError)
 	fs.SetOutput(out)
@@ -463,13 +462,6 @@ func runAgent(ctx context.Context, args []string, out, errOut io.Writer) error {
 			return fmt.Errorf("the agent's container of %s does not run: hdf agent down ends the environment", st.env.ID)
 		}
 		return st.cmd(ctx, st.e.Bin, "exec", "-it", "-u", "agente", "-w", "/workspace", id, "bash").Run()
-	case "login":
-		// It needs no other check: signing in is one of the things the
-		// check asks for.
-		if err := st.Login(ctx); err != nil {
-			return err
-		}
-		return pack.Check(*dir)
 	}
 	return fmt.Errorf("unknown agent command %q", args[0])
 }

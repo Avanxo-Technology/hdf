@@ -121,8 +121,7 @@ hdf supports an engine by its command, not by its product:
 | `docker` | `docker` | `docker compose` | Docker Desktop, OrbStack, Colima, Docker Engine. Tested: Docker Desktop on macOS, Docker Engine on Linux (CI) |
 
 Changing the engine does not move the agents' images and volumes: the next
-`hdf agent up` builds the images again, and the Claude login of
-`hdf agent login` is not there. End the project's environment before the
+`hdf agent up` builds the images again. End the project's environment before the
 change (`hdf agent down`).
 
 A new engine is one entry in `engines` (`cli/internal/engine/engine.go`):
@@ -164,8 +163,7 @@ those files, and `init` writes `.devcontainer/` again.
 The project name comes from `--name`, else from the name the checkout is
 already set up with, else from `meta.name` in `hdf/profile.yml`, else from the
 folder. `init` prefers `meta.name` over the checkout's name: when they differ
-it stops, because a new name makes a new agent stack (volumes, port, and the
-Claude login in the container's volume). `--rename` moves to the new name and
+it stops, because a new name makes a new agent stack (volumes and port). `--rename` moves to the new name and
 copies the agent's keys; the old stack stays until
 `hdf project remove --name OLD`.
 
@@ -223,12 +221,13 @@ before it starts the container:
 - `agent.env` has the agent's keys: the forge's token (`GH_TOKEN` on GitHub), the tracker's token (its
   adapter names it, such as `HDF_PLANE_TOKEN`), and the
   Claude access that `isolation.agent_auth` asks for:
-  - `session`: a Claude subscription. Either `CLAUDE_CODE_OAUTH_TOKEN` (from
-    `claude setup-token`, one per project) or a login inside the container
-    (`hdf agent login`, kept in the stack's `claude` volume). An
-    `ANTHROPIC_API_KEY` fails the check: Claude Code would use it instead of
-    the subscription and bill the Console.
+  - `session`: a Claude subscription, with `CLAUDE_CODE_OAUTH_TOKEN` (from
+    `claude setup-token`, one per project). An `ANTHROPIC_API_KEY` fails the
+    check: it bills the Console.
   - `api_key`: `ANTHROPIC_API_KEY` of the client's Console workspace;
+- each key in `agent.env` has a host to go to: hdf knows those of its own keys,
+  and `isolation.keys` names those of the project's (see
+  [Keys](../docs/keys.md));
 - the profiles set the limits of an environment (`isolation.limits`; see The
   agent's environments);
 - the host's sessions have the role the profile asks for.
@@ -258,7 +257,7 @@ each new one.
 
 `remove` deletes the project's settings. It stops while an agent environment
 exists (`hdf agent down` ends it). The volumes that an earlier hdf kept for
-the project (its databases) and the Claude login stay unless `--drop-data`.
+the project (its databases, and a Claude login) stay unless `--drop-data`.
 It deletes the clone of an earlier hdf too, and stops when that clone has
 uncommitted changes or commits on no remote branch, unless `--drop-work`.
 
@@ -309,7 +308,6 @@ hdf agent status
 hdf agent down [--drop-work]                         # ends it
 hdf agent run --task TICKET [--role generator|evaluator] [--handoff] [--seed]   # the agent works without a terminal
 hdf agent base                                       # builds the base image, if this machine lacks it
-hdf agent login                                      # isolation.agent_auth: session, without a token
 ```
 
 Each `hdf agent up` and each session of `hdf agent run` gets a new
@@ -336,10 +334,12 @@ then:
 
 What outlives an environment: `.hdf/environments/<id>/` in the developer's
 checkout (log, activity, screenshots, unpushed work), which no other
-environment mounts; the record; and, with `agent_auth: session`, the Claude
-login (`.credentials.json` in the volume `hdf-<project>_claude`). hdf deletes
-the rest of that volume at each start and end. Every process in an environment
-can read that login and the keys of `agent.env`.
+environment mounts, and the record.
+
+The agent's keys are not in its container. It has a placeholder for each, such
+as `GH_TOKEN=hdf-placeholder-GH_TOKEN`, and a second container of the
+environment, `hdf-keys`, puts the key into the agent's requests, only for the
+hosts of that key ([How the agent uses its keys](../docs/keys.md#how-the-agent-uses-its-keys)).
 
 The record is `~/.config/hdf/records/<project>.jsonl`, which no container
 mounts: `environment_created` and `environment_destroyed`, with the fields of
@@ -373,9 +373,8 @@ isolation:
 4. makes the folders of `x-hdf-agent.volumes` belong to `agente`;
 5. runs `x-hdf-agent.prepare` in a container without the firewall (to fetch
    the project's dependencies from hosts the agent cannot reach). That
-   container has the project's code, but none of the agent's keys and no
-   Claude login. The volumes are new, so it runs in full each time;
-6. starts the project's services and the agent, and waits for the firewall.
+   container has the project's code, but none of the agent's keys. The volumes are new, so it runs in full each time;
+6. starts `hdf-keys`, the project's services and the agent, and waits for the firewall.
 
 To work in an editor, attach it to the running agent container.
 
@@ -430,11 +429,6 @@ workflow:
   handoff:
     generator_to_evaluator: automatic
 ```
-
-`hdf agent login` runs `claude auth login` in a one-off agent container,
-behind the same firewall, with an empty folder in place of the project. The
-login stays in the volume `hdf-<project>_claude`, so renaming the project needs
-a new login.
 
 | | |
 | --- | --- |

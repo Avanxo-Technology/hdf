@@ -121,6 +121,10 @@ func (s *composeStack) vars() []string {
 		"HDF_AGENT_ROLE=" + s.env.Role,
 		"HDF_WORKSPACE=" + s.env.Workspace,
 		"HDF_OUTPUT=" + s.env.Output(),
+		"HDF_KEYS=" + s.env.Keys,
+		"HDF_KEY_HOSTS=" + s.env.KeyHosts,
+		"HDF_PLACEHOLDERS=" + s.env.Placeholders(),
+		"HDF_KEYS_PROGRAM=" + s.env.KeysProgram(),
 		"HDF_LIMIT_MEMORY=" + l.Memory,
 		"HDF_LIMIT_CPUS=" + l.CPUs,
 		"HDF_LIMIT_PROCESSES=" + l.Processes,
@@ -135,8 +139,26 @@ func (s *composeStack) limit() time.Duration {
 func (s *composeStack) cmd(ctx context.Context, name string, a ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, a...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, s.out, s.errOut
-	cmd.Env = append(os.Environ(), s.vars()...)
+	cmd.Env = append(engineEnviron(os.Environ()), s.vars()...)
 	return cmd
+}
+
+// engineEnviron keeps the variables that the engine's command needs. Compose
+// gives any other to a service that names it, and a terminal can have the
+// person's own keys.
+func engineEnviron(environ []string) []string {
+	names := []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "TZ", "NO_COLOR", "SSH_AUTH_SOCK",
+		"DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY", "DOCKER_API_VERSION",
+		"DOCKER_DEFAULT_PLATFORM", "DOCKER_BUILDKIT", "BUILDX_BUILDER", "BUILDX_CONFIG", "BUILDKIT_PROGRESS",
+		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"}
+	var out []string
+	for _, kv := range environ {
+		name, _, _ := strings.Cut(kv, "=")
+		if slices.Contains(names, strings.ToUpper(name)) || strings.HasPrefix(name, "LC_") || strings.HasPrefix(name, "XDG_") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 func (s *composeStack) composeArgs(a ...string) []string {
@@ -232,7 +254,7 @@ func (s *composeStack) engineID() string {
 
 // adopt makes env the project's current environment.
 func (s *composeStack) adopt(env *agentenv.Env) error {
-	env.Limits, env.KeepLogin = s.setup.Limits, s.setup.AgentAuth == config.AuthSession
+	env.Limits = s.setup.Limits
 	env.Deadline = env.CreatedAt // the agent's start sets it
 	env.Engine = s.engineID()
 	env.ClearStop()
@@ -323,8 +345,10 @@ func (s *composeStack) label() string {
 }
 
 // agentID is the agent's running container, "" when it does not run.
-func (s *composeStack) agentID(ctx context.Context) (string, error) {
-	out, err := s.engine(ctx, "ps", "-q", "--filter", s.label(), "--filter", "label=com.docker.compose.service=agent",
+func (s *composeStack) agentID(ctx context.Context) (string, error) { return s.serviceID(ctx, "agent") }
+
+func (s *composeStack) serviceID(ctx context.Context, service string) (string, error) {
+	out, err := s.engine(ctx, "ps", "-q", "--filter", s.label(), "--filter", "label=com.docker.compose.service="+service,
 		"--filter", "label=com.docker.compose.oneoff=False", "--filter", "status=running")
 	id, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
 	return id, err
@@ -342,18 +366,18 @@ func (s *composeStack) create(ctx context.Context, spec pack.AgentSpec) error {
 			return err
 		}
 	} else {
-		s.say("warning: the agent works in your checkout (isolation.agent_workspace: %s), so its folder is not new and stays at the end; own_clone gives each environment its own", s.setup.AgentWorkspace)
+		s.say("warning: the agent works in your checkout (isolation.agent_workspace: %s), so its folder is not new and stays at the end, and the agent can change the files that decide where its keys go next time; own_clone gives each environment its own", s.setup.AgentWorkspace)
 	}
 	if err := os.MkdirAll(env.Output(), 0o755); err != nil {
+		return err
+	}
+	if err := s.keys(); err != nil {
 		return err
 	}
 	if err := s.base(ctx); err != nil {
 		return err
 	}
 	if err := s.run(ctx, "build"); err != nil {
-		return err
-	}
-	if err := s.cleanLogin(ctx); err != nil {
 		return err
 	}
 	// The project's volumes for the agent (x-hdf-agent.volumes) belong to
@@ -370,7 +394,7 @@ func (s *composeStack) create(ctx context.Context, spec pack.AgentSpec) error {
 	}
 	// x-hdf-agent.prepare runs without the firewall (e.g. fetching Go
 	// modules, whose proxy redirects to hosts the agent may not reach), in a
-	// container that has no key and no login. It writes into the
+	// container that has no key. It writes into the
 	// environment's volumes; the agent itself stays closed.
 	if len(spec.Prepare) > 0 {
 		s.say("preparing the agent (outside its firewall, without its keys): %s", strings.Join(spec.Prepare, " "))
@@ -389,24 +413,24 @@ func (s *composeStack) create(ctx context.Context, spec pack.AgentSpec) error {
 	return waitFirewall(ctx, s)
 }
 
-// cleanLogin leaves only the Claude login in the agent's Claude volume, or
-// nothing when the agent uses a key: no memory, history or settings of one
-// execution reach another.
-func (s *composeStack) cleanLogin(ctx context.Context) error {
-	vol := pack.LoginVolume(s.name)
-	if _, err := s.engine(ctx, "volume", "create", vol); err != nil {
+// keys writes what the agent gets in place of its keys, and where each goes.
+func (s *composeStack) keys() error {
+	local, err := config.ReadEnv(s.envFile)
+	if err != nil {
 		return err
 	}
-	script := `cd /c || exit 1
-[ -f .credentials.json ] && [ ! -L .credentials.json ] || rm -rf .credentials.json
-find . -mindepth 1 -maxdepth 1 ! -name .credentials.json -exec rm -rf {} +`
-	if !s.env.KeepLogin {
-		script = `cd /c && find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +`
+	k, err := pack.ReadAgentKeys(local.Values["HDF_AGENT_ENV"], s.setup)
+	if err != nil {
+		return err
 	}
-	if _, err := s.tool(ctx, "root", []string{"-v", vol + ":/c"}, script); err != nil {
-		return fmt.Errorf("clean the agent's Claude volume: %w", err)
+	s.env.Keys, s.env.KeyHosts = k.JSON(), strings.Join(k.Hosts(), " ")
+	if err := os.MkdirAll(filepath.Dir(s.env.Placeholders()), 0o700); err != nil {
+		return err
 	}
-	return nil
+	if err := os.WriteFile(s.env.KeysProgram(), pack.KeysProgram(), 0o644); err != nil {
+		return err
+	}
+	return k.Env.Write(s.env.Placeholders())
 }
 
 // toolTime is the longest a tool container may take: what the agent wrote can
@@ -501,6 +525,22 @@ func (s *composeStack) supervise(ctx context.Context, tick, every time.Duration)
 	return ctx.Err()
 }
 
+// keysMissed counts the checks in a row without the hdf-keys container: the
+// agent can only fail without it, until the deadline.
+func (s *composeStack) keysMissed(ctx context.Context, misses int) int {
+	if s.env.Keys == "" {
+		return 0
+	}
+	id, err := s.serviceID(ctx, "hdf-keys")
+	switch {
+	case err != nil:
+		return misses
+	case id == "":
+		return misses + 1
+	}
+	return 0
+}
+
 // awaitEnd returns why the environment must end, and the session's exit code.
 func (s *composeStack) awaitEnd(ctx context.Context, tick, every time.Duration) (string, int) {
 	misses := 0
@@ -524,7 +564,7 @@ func (s *composeStack) awaitEnd(ctx context.Context, tick, every time.Duration) 
 			case id == "":
 				misses++
 			case s.env.Log == "":
-				misses = 0
+				misses = s.keysMissed(ctx, misses)
 			default:
 				out, err := s.engine(ctx, "exec", "-u", "agente", id, "sh", "-c", statusScript, "hdf-status", s.env.Log)
 				if err != nil {
@@ -537,7 +577,7 @@ func (s *composeStack) awaitEnd(ctx context.Context, tick, every time.Duration) 
 					}
 				}
 				if state == "running" {
-					misses = 0
+					misses = s.keysMissed(ctx, misses)
 				} else {
 					misses++
 				}
@@ -770,13 +810,6 @@ func (s *composeStack) destroy(ctx context.Context, end agentenv.Ended, drop boo
 			return errors.Join(fmt.Errorf("the environment still has %s", strings.Join(have, " ")), err)
 		}
 	}
-	// The next environment cleans the login's volume too, before its agent
-	// starts: without the image there is nothing to clean it with now.
-	if s.hasImage(ctx) == nil {
-		if err := s.cleanLogin(ctx); err != nil {
-			return err
-		}
-	}
 	if err := env.RemoveFolder(); err != nil {
 		// On Linux the agent's files can belong to the container's user.
 		if _, terr := s.tool(ctx, "root", []string{"-v", env.Workspace + ":/w"}, "find /w -mindepth 1 -delete"); terr != nil {
@@ -786,16 +819,10 @@ func (s *composeStack) destroy(ctx context.Context, end agentenv.Ended, drop boo
 			return fmt.Errorf("delete the agent's clone: %w", err)
 		}
 	}
-	if env.Role == agentenv.LoginRole {
-		if err := os.RemoveAll(env.Output()); err != nil {
-			return err
-		}
-	} else {
-		if err := env.RecordDestroyed(time.Now(), *env.End); err != nil {
-			return err
-		}
-		s.tell(env, env.End)
+	if err := env.RecordDestroyed(time.Now(), *env.End); err != nil {
+		return err
 	}
+	s.tell(env, env.End)
 	return env.Forget()
 }
 
@@ -949,49 +976,6 @@ func (s *composeStack) Merged(ctx context.Context, branch, base string) (bool, e
 	out, err := s.output(cmd)
 	n := strings.TrimSpace(out)
 	return n != "" && n != "0", err
-}
-
-// Login signs the agent's Claude Code in, behind the agent's firewall, with
-// an empty folder in place of the project.
-func (s *composeStack) Login(ctx context.Context) error {
-	if m := s.setup.Limits.Missing(); len(m) > 0 {
-		return fmt.Errorf("set isolation.limits (%s) in hdf/profile.yml first", strings.Join(m, ", "))
-	}
-	if s.setup.AgentAuth != config.AuthSession {
-		return fmt.Errorf("isolation.agent_auth is %s: hdf agent login goes with %s", s.setup.AgentAuth, config.AuthSession)
-	}
-	if err := s.claim(ctx); err != nil {
-		return err
-	}
-	env, err := agentenv.New(s.name, s.dir, agentenv.LoginRole, "", 1, true, time.Now())
-	if err != nil {
-		s.lock.Release()
-		return err
-	}
-	if err := s.adopt(&env); err != nil {
-		return err
-	}
-	err = s.login(ctx)
-	return errors.Join(err, s.Finish(context.WithoutCancel(ctx), agentenv.Completed, -1))
-}
-
-func (s *composeStack) login(ctx context.Context) error {
-	for _, d := range []string{filepath.Join(s.env.Workspace, ".git", "hooks"), s.env.Output()} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return err
-		}
-	}
-	if err := s.base(ctx); err != nil {
-		return err
-	}
-	if err := s.run(ctx, "build"); err != nil {
-		return err
-	}
-	if err := s.cleanLogin(ctx); err != nil {
-		return err
-	}
-	s.say("sign in with the Claude account that works on this project; the login stays in the agent's volume")
-	return s.run(ctx, "run", "--rm", "--no-deps", "agent", "claude", "auth", "login")
 }
 
 // HostPath shows a path of the container's .hdf folder as the developer sees it.

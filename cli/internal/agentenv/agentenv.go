@@ -59,8 +59,11 @@ type Env struct {
 	Deadline  time.Time `json:"deadline"`
 	// What ending the environment needs is kept here, not read again from the
 	// developer's checkout, which may be on another branch by then.
-	Limits    config.Limits `json:"limits"`
-	KeepLogin bool          `json:"keep_login"`
+	Limits config.Limits `json:"limits"`
+	// Keys says which hosts each of the agent's keys goes to (JSON), and
+	// KeyHosts lists those hosts. No key is here.
+	Keys     string `json:"keys,omitempty"`
+	KeyHosts string `json:"key_hosts,omitempty"`
 	// Started says that the agent's container started, so the clone can hold
 	// its work. Supervised says that a background process manages the end.
 	Started    bool `json:"started,omitempty"`
@@ -76,10 +79,6 @@ type Env struct {
 	// Engine identifies the container engine that has the environment.
 	Engine string `json:"engine,omitempty"`
 }
-
-// LoginRole is the role of the short environment of hdf agent login. No agent
-// works in it, so it is not in the record.
-const LoginRole = "login"
 
 // New names an environment of project. It creates nothing.
 func New(project, dir, role, ticket string, attempt int, ownClone bool, now time.Time) (Env, error) {
@@ -109,6 +108,13 @@ func (e Env) folder() string {
 // as /workspace/.hdf: logs, activity, screenshots and work that was not
 // pushed. It outlives the environment, and no other environment mounts it.
 func (e Env) Output() string { return filepath.Join(e.Dir, ".hdf", "environments", e.ID) }
+
+// Placeholders is the file with the variables that the agent gets in place of
+// its keys.
+func (e Env) Placeholders() string { return filepath.Join(e.folder(), "agent.env") }
+
+// KeysProgram is the program of the hdf-keys container of this environment.
+func (e Env) KeysProgram() string { return filepath.Join(e.folder(), "keys.py") }
 
 // RemoveFolder deletes the environment's folder on this machine.
 func (e Env) RemoveFolder() error { return os.RemoveAll(e.folder()) }

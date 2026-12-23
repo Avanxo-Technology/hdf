@@ -19,7 +19,9 @@ the agent of the project.
 | `.devcontainer/... differ from what hdf generates` | `.devcontainer/` in git is older than `hdf` or than `hdf/agent/` | `hdf project init`, then commit the diff |
 | `hdf/agent/Dockerfile is missing` or another `hdf/agent/` message | the project has not written its agent files, or hdf does not accept them | fix `hdf/agent/` ([Agent files](agent-files.md)) |
 | `GH_TOKEN, HDF_PLANE_TOKEN missing` (your forge's and tracker's tokens) | the agent has no keys on this machine | `hdf project keys` ([Keys](keys.md)) |
-| `the agent has no Claude login` | `session` without a token or a login | `claude setup-token` and `hdf project keys`, or `hdf agent login` |
+| `CLAUDE_CODE_OAUTH_TOKEN missing` | `session` without a token. hdf no longer uses the login of `hdf agent login` | `claude setup-token`, then `hdf project keys`. Delete the old login: `docker volume rm hdf-<project>_claude` |
+| `agent.env has NAME, but no host for it` | the agent gets no key without a host | add it to `isolation.keys` ([Keys](keys.md)), or remove it from `agent.env` |
+| `hdf keys: ...` with status 403, in the agent's container | the request has another account's key, or goes to a host that takes none | use the variable the agent has, such as `GH_TOKEN` ([Keys](keys.md#how-the-agent-uses-its-keys)) |
 | `remove ANTHROPIC_API_KEY` | `session` with a Console key set | `hdf project keys` offers to remove it |
 | `repository.branches.work ... REQUIRED` | the project has not named the agent's branches | set them in `hdf/profile.yml` |
 | `only a person writes as specialist` | `hdf task move --fn specialist` with a bot token | export your own token ([New machine](new-machine.md), step 4) |

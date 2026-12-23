@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -173,7 +174,7 @@ const (
 // signs in.
 const (
 	// AuthSession uses a Claude subscription: a token from `claude
-	// setup-token` in agent.env, or a login inside the container.
+	// setup-token` in agent.env.
 	AuthSession = "session"
 	// AuthAPIKey uses an Anthropic Console key (ANTHROPIC_API_KEY).
 	AuthAPIKey = "api_key"
@@ -225,6 +226,9 @@ type Setup struct {
 	MaintainerMaxHours int
 	// Limits is isolation.limits: what one agent environment may use.
 	Limits Limits
+	// Keys is isolation.keys of the project profile: the project's own keys
+	// in agent.env, and where each goes.
+	Keys map[string]ProjectKey
 	// QAOrigin is the origin (scheme://host[:port]) of environments.qa.url in
 	// the project profile, "" while it is not set. The agent's browser sends
 	// QA_BASIC_AUTH to this origin only.
@@ -247,7 +251,8 @@ type rawSetup struct {
 			Allowed  *bool `yaml:"allowed"`
 			MaxHours *int  `yaml:"max_hours"`
 		} `yaml:"maintainer"`
-		Limits Limits `yaml:"limits"`
+		Limits Limits                `yaml:"limits"`
+		Keys   map[string]ProjectKey `yaml:"keys"`
 	} `yaml:"isolation"`
 	Workflow     rawTracker `yaml:"workflow"`
 	Environments struct {
@@ -337,6 +342,9 @@ func LoadSetup(projectDir string) (Setup, error) {
 	if s.Limits, err = mergeLimits(org.Isolation.Limits, proj.Isolation.Limits); err != nil {
 		return Setup{}, err
 	}
+	if s.Keys, err = projectKeys(proj.Isolation.Keys); err != nil {
+		return Setup{}, err
+	}
 	if s.WorkBranches, err = branches("repository.branches.work", pr.Branches.Work, or.Branches.Work); err != nil {
 		return Setup{}, err
 	}
@@ -370,6 +378,61 @@ func LoadSetup(projectDir string) (Setup, error) {
 	}
 	return s, nil
 }
+
+// ProjectKey says where a key of the project goes.
+type ProjectKey struct {
+	Hosts []string `yaml:"hosts"`
+	// Header is the header with the key (default Authorization).
+	Header string `yaml:"header"`
+}
+
+var (
+	keyNameRE   = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+	keyHeaderRE = regexp.MustCompile(`^(authorization|[a-z0-9-]*(key|token|auth|secret)[a-z0-9-]*)$`)
+)
+
+// projectKeys checks isolation.keys. Whoever changes a key's hosts decides
+// who receives it, so the names that hdf manages are not allowed.
+func projectKeys(raw map[string]ProjectKey) (map[string]ProjectKey, error) {
+	var out map[string]ProjectKey
+	for name, k := range raw {
+		bad := func(format string, a ...any) (map[string]ProjectKey, error) {
+			return nil, fmt.Errorf("profile: isolation.keys: %s: %s", name, fmt.Sprintf(format, a...))
+		}
+		if !keyNameRE.MatchString(name) {
+			return bad("use a variable name in capitals")
+		}
+		for _, p := range []string{"HDF_", "ANTHROPIC_", "CLAUDE_", "GIT_"} {
+			if strings.HasPrefix(name, p) {
+				return bad("names that start with %s are hdf's", p)
+			}
+		}
+		if len(k.Hosts) == 0 {
+			return bad("name its hosts")
+		}
+		// Servers repeat other headers in their answers, which the agent reads.
+		header := strings.ToLower(firstStr(k.Header, "authorization"))
+		if !keyHeaderRE.MatchString(header) {
+			return bad("header %q is not one for a key, such as Authorization, api-key or X-Token", k.Header)
+		}
+		clean := ProjectKey{Header: header}
+		for _, h := range k.Hosts {
+			host, err := HostOf(h)
+			if err != nil {
+				return bad("%v", err)
+			}
+			clean.Hosts = append(clean.Hosts, host)
+		}
+		if out == nil {
+			out = map[string]ProjectKey{}
+		}
+		out[name] = clean
+	}
+	return out, nil
+}
+
+// KeyNames are the names in Keys, in order.
+func (s Setup) KeyNames() []string { return slices.Sorted(maps.Keys(s.Keys)) }
 
 // qaOrigin is the origin of environments.qa.url. It must be https: the
 // agent's browser sends the QA password there.

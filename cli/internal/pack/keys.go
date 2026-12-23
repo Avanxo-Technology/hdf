@@ -25,10 +25,14 @@ func keyHelp(k string, setup config.Setup, desc tracker.Description) string {
 		return desc.TokenHelp
 	case keyOAuth:
 		return "Claude token of the agent (isolation.agent_auth: session). In another terminal run `claude setup-token`\n" +
-			"    with the Claude account that works on this project: one token per project, revocable on its own.\n" +
-			"    Enter skips it; then sign in inside the agent's container with: hdf agent login"
+			"    with the Claude account that works on this project: one token per project, revocable on its own."
+	case keyQA:
+		return "user:password of the QA site."
 	case keyAPI:
 		return "Anthropic Console key of this client's workspace (isolation.agent_auth: api_key)."
+	}
+	if hosts := setup.Keys[k].Hosts; len(hosts) > 0 {
+		return "A key of this project (isolation.keys); it goes only to " + strings.Join(hosts, ", ") + "."
 	}
 	return ""
 }
@@ -54,7 +58,7 @@ func (g *Project) askKeys(agentEnv string, setup config.Setup, all bool) (bool, 
 		return false, err
 	}
 	changed := false
-	for _, k := range agentKeys(setup.AgentAuth, forge.TokenEnv, desc.TokenEnv) {
+	for _, k := range agentKeys(setup, forge, desc) {
 		cur := strings.TrimSpace(env.Values[k])
 		if cur != "" && !all {
 			continue

@@ -83,6 +83,7 @@ hdf project check          # lists what is missing, if anything
 hdf agent up              # builds the images the first time
 hdf agent shell           # then: hdf-claude
 hdf project seed          # test data, when the project has hdf/agent/seed
+hdf agent down            # ends the environment and destroys it
 ```
 
 With `isolation.agent_auth: session` and no token, sign the agent in once:

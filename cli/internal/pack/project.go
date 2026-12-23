@@ -23,6 +23,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/Avanxo-Technology/hdf/cli/internal/agentenv"
 	"github.com/Avanxo-Technology/hdf/cli/internal/config"
 	"github.com/Avanxo-Technology/hdf/cli/internal/engine"
 	"github.com/Avanxo-Technology/hdf/cli/internal/sys"
@@ -69,8 +70,6 @@ type InitOptions struct {
 type tmplData struct {
 	Name string
 	Spec AgentSpec
-	// RunServices are the services the dev container starts.
-	RunServices []string
 	// Forge names the forge; ForgeImage is its Dockerfile steps.
 	Forge, ForgeImage string
 }
@@ -101,6 +100,14 @@ func (g *Project) Init(ctx context.Context, o InitOptions) error {
 	name, oldName, err := initName(dir, o)
 	if err != nil {
 		return err
+	}
+
+	if oldName != "" {
+		if e, err := agentenv.Load(oldName); err != nil {
+			return err
+		} else if e != nil {
+			return fmt.Errorf("the agent environment %s still exists: run hdf agent down before the rename", e.ID)
+		}
 	}
 
 	// Prerequisites, checked before anything changes: the Linux binary of
@@ -210,12 +217,8 @@ func (g *Project) Init(ctx context.Context, o InitOptions) error {
 		}
 	}
 
-	// 5. The agent's workspace and the role of the host's Claude sessions, as
-	// the profile asks (isolation.agent_workspace, isolation.host_role).
-	ws, err := g.workspace(ctx, dir, name, setup)
-	if err != nil {
-		return err
-	}
+	// 5. The role of the host's Claude sessions, as the profile asks
+	// (isolation.host_role).
 	if setup.HostRole != "" && setup.AgentWorkspace == config.WorkspaceOwnClone {
 		if err := setHostRole(dir, setup.HostRole); err != nil {
 			return err
@@ -234,6 +237,9 @@ func (g *Project) Init(ctx context.Context, o InitOptions) error {
 	if err := g.write(dir, files); err != nil {
 		return err
 	}
+	if err := g.dropDevcontainer(dir); err != nil {
+		return err
+	}
 	local := &config.EnvFile{Values: map[string]string{}, Header: []string{"# Written by hdf for this machine. Not committed."}}
 	local.Set("HDF_PROJECT", name)
 	if app > 0 {
@@ -247,7 +253,6 @@ func (g *Project) Init(ctx context.Context, o InitOptions) error {
 	local.Set("HDF_TRACKER_HOSTS", trackerHosts(desc))
 	local.Set("HDF_FORGE_HOSTS", forgeHosts(forge))
 	local.Set("HDF_QA_ORIGIN", setup.QAOrigin)
-	local.Set("HDF_WORKSPACE", ws)
 	if err := local.Write(filepath.Join(dir, ".devcontainer", ".env")); err != nil {
 		return err
 	}
@@ -527,7 +532,7 @@ func renderAgent(name, forgeName string, spec AgentSpec, hosts config.Hosts) (ma
 	if err != nil {
 		return nil, "", err
 	}
-	data := tmplData{Name: name, Spec: spec, RunServices: append([]string{"agent"}, spec.Services...), Forge: forgeName, ForgeImage: forge.Image}
+	data := tmplData{Name: name, Spec: spec, Forge: forgeName, ForgeImage: forge.Image}
 	funcs := template.FuncMap{
 		"join":  strings.Join,
 		"quote": func(s string) string { b, _ := json.Marshal(s); return string(b) },
@@ -574,6 +579,19 @@ func renderAgent(name, forgeName string, spec AgentSpec, hosts config.Hosts) (ma
 
 // write puts the rendered files into .devcontainer/. They are hdf's: a
 // person changes hdf/agent/ instead, and init writes them again.
+// dropDevcontainer removes the devcontainer.json that earlier versions of hdf
+// generated: an editor that opens it starts a container outside the
+// environments hdf creates, limits and destroys. A file the project wrote stays.
+func (g *Project) dropDevcontainer(dir string) error {
+	path := filepath.Join(dir, ".devcontainer", "devcontainer.json")
+	b, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(b, []byte(`"initializeCommand": "hdf agent base --dir ."`)) {
+		return nil
+	}
+	g.say("  removed    .devcontainer/devcontainer.json (start the agent with hdf agent up, then attach the editor to its container)")
+	return os.Remove(path)
+}
+
 func (g *Project) write(dir string, files map[string][]byte) error {
 	var rels []string
 	for rel := range files {
@@ -664,6 +682,11 @@ func (g *Project) Remove(ctx context.Context, o RemoveOptions) error {
 	if _, err := os.Stat(pdir); err != nil {
 		return fmt.Errorf("%s is not set up (no %s)", name, pdir)
 	}
+	if e, err := agentenv.Load(name); err != nil {
+		return err
+	} else if e != nil {
+		return fmt.Errorf("the agent environment %s still exists: run hdf agent down first", e.ID)
+	}
 	if found := g.unsavedWork(ctx, workspaceDir(name)); found != "" && !o.DropWork {
 		return fmt.Errorf("the agent's workspace %s has %s: push or copy them, or run again with --drop-work", workspaceDir(name), found)
 	}
@@ -679,6 +702,9 @@ func (g *Project) Remove(ctx context.Context, o RemoveOptions) error {
 		return err
 	}
 	if o.DropData {
+		if _, err := g.R.Run(ctx, nil, e.Bin, "volume", "rm", "--force", LoginVolume(name)); err != nil {
+			return err
+		}
 		g.say("stopped the agent stack hdf-%s and removed its volumes (the services' data and the agent's Claude login)", name)
 	} else {
 		g.say("stopped the agent stack hdf-%s (its volumes stay; --drop-data removes them)", name)
@@ -713,12 +739,21 @@ func (g *Project) Remove(ctx context.Context, o RemoveOptions) error {
 	return nil
 }
 
+// HasSeed reports whether the project in dir can load test data.
+func HasSeed(dir string) bool {
+	fi, err := os.Stat(filepath.Join(dir, agentSeed))
+	return err == nil && fi.Mode()&0o111 != 0
+}
+
 // SeedOptions are the flags of `hdf project seed`.
 type SeedOptions struct {
 	Name string
 	Dir  string
 	// Args go to the project's seed script.
 	Args []string
+	// Env are the variables of the agent environment to load the data into
+	// (COMPOSE_PROJECT_NAME and what the compose file requires).
+	Env []string
 }
 
 // Seed runs the project's hdf/agent/seed on this machine, with the agent
@@ -742,7 +777,7 @@ func (g *Project) Seed(ctx context.Context, o SeedOptions) error {
 		return fmt.Errorf("%s is not set up in this checkout: run hdf project init first", name)
 	}
 	script := filepath.Join(dir, agentSeed)
-	if fi, err := os.Stat(script); err != nil || fi.Mode()&0o111 == 0 {
+	if !HasSeed(dir) {
 		return fmt.Errorf("%s is missing or not executable: the project writes it (see docs/agent-files.md)", agentSeed)
 	}
 	cmd := exec.CommandContext(ctx, script, o.Args...)
@@ -751,8 +786,8 @@ func (g *Project) Seed(ctx context.Context, o SeedOptions) error {
 	cmd.Env = append(os.Environ(),
 		"HDF_PROJECT="+name,
 		"HDF_COMPOSE_FILE="+filepath.Join(dir, ".devcontainer", "compose.yml"),
-		"HDF_ENGINE="+g.Engine.Or().Bin,
-		"HDF_WORKSPACE="+local.Values["HDF_WORKSPACE"])
+		"HDF_ENGINE="+g.Engine.Or().Bin)
+	cmd.Env = append(cmd.Env, o.Env...)
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%s: %w", agentSeed, err)
 	}

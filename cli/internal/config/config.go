@@ -223,6 +223,8 @@ type Setup struct {
 	// stricter than the organization's.
 	MaintainerAllowed  bool
 	MaintainerMaxHours int
+	// Limits is isolation.limits: what one agent environment may use.
+	Limits Limits
 	// QAOrigin is the origin (scheme://host[:port]) of environments.qa.url in
 	// the project profile, "" while it is not set. The agent's browser sends
 	// QA_BASIC_AUTH to this origin only.
@@ -245,6 +247,7 @@ type rawSetup struct {
 			Allowed  *bool `yaml:"allowed"`
 			MaxHours *int  `yaml:"max_hours"`
 		} `yaml:"maintainer"`
+		Limits Limits `yaml:"limits"`
 	} `yaml:"isolation"`
 	Workflow     rawTracker `yaml:"workflow"`
 	Environments struct {
@@ -331,6 +334,9 @@ func LoadSetup(projectDir string) (Setup, error) {
 		}
 	}
 	var err error
+	if s.Limits, err = mergeLimits(org.Isolation.Limits, proj.Isolation.Limits); err != nil {
+		return Setup{}, err
+	}
 	if s.WorkBranches, err = branches("repository.branches.work", pr.Branches.Work, or.Branches.Work); err != nil {
 		return Setup{}, err
 	}

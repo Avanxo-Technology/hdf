@@ -221,13 +221,17 @@ func TestInitFullAndIdempotent(t *testing.T) {
 		"./base/hdf-entrypoint.sh:/usr/local/bin/hdf-entrypoint.sh:ro", `HDF_INTERNAL_HOSTS: "db"`, "depends_on: [db]",
 		`DATABASE_URL: "postgres://postgres:agent-only@db:5432/postgres"`, `APP_URL: "http://localhost:${HDF_APP_PORT}"`,
 		"- cache:/home/agente/.cache/tool", "127.0.0.1:${HDF_APP_PORT:?run hdf project init}:8080",
-		"${HDF_WORKSPACE:?run hdf project init}/.git/hooks:/workspace/.git/hooks:ro", "../.hdf:/workspace/.hdf"} {
+		"${HDF_WORKSPACE:?start the agent with hdf agent up or hdf agent run}/.git/hooks:/workspace/.git/hooks:ro",
+		"HDF_ENVIRONMENT_ID: ${HDF_ENVIRONMENT_ID:-}", "name: hdf-site-a_claude\n    external: true"} {
 		if !strings.Contains(compose, want) {
 			t.Fatalf("compose.yml lacks %q:\n%s", want, compose)
 		}
 	}
-	if !strings.Contains(read(t, filepath.Join(dc, "devcontainer.json")), `"runServices": ["agent", "db"]`) {
-		t.Fatal("the dev container must start the project's services")
+	// The step without the firewall gets no key and no Claude login.
+	_, prepare, _ := strings.Cut(compose, "\n  prepare:\n")
+	prepare, _, _ = strings.Cut(prepare, "\nvolumes:\n")
+	if !strings.Contains(prepare, "cache:/home/agente/.cache/tool") || strings.Contains(prepare, "env_file") || strings.Contains(prepare, ".claude") {
+		t.Fatalf("prepare service:\n%s", prepare)
 	}
 	if !strings.Contains(read(t, filepath.Join(dc, "base", "Dockerfile")), "gh auth git-credential") {
 		t.Fatal("the base image has the forge's steps")
@@ -237,7 +241,7 @@ func TestInitFullAndIdempotent(t *testing.T) {
 	}
 	local := read(t, filepath.Join(dc, ".env"))
 	for _, want := range []string{"HDF_APP_PORT=", "HDF_AGENT_BASE=hdf-agent-base:github-", "HDF_AGENT_ENV=" + agentEnv, "HDF_BIN=" + filepath.Join(config.Dir(), "bin", "hdf-linux-arm64"),
-		"HDF_PLUGINS=" + filepath.Join(config.Dir(), "plugins"), "HDF_WORKSPACE=" + dir, "HDF_ADAPTERS=" + filepath.Join(config.Dir(), "adapters", "linux-arm64")} {
+		"HDF_PLUGINS=" + filepath.Join(config.Dir(), "plugins"), "HDF_ADAPTERS=" + filepath.Join(config.Dir(), "adapters", "linux-arm64")} {
 		if !strings.Contains(local, want) {
 			t.Fatalf(".devcontainer/.env lacks %q:\n%s", want, local)
 		}
@@ -378,7 +382,7 @@ func TestSeedAndRemove(t *testing.T) {
 	if err := g.Remove(ctx, RemoveOptions{Dir: dir, DropData: true, RestoreEnv: true}); err != nil {
 		t.Fatal(err)
 	}
-	if last := strings.Join(r.docker[len(r.docker)-1], " "); last != "compose -p hdf-site-a down --remove-orphans --volumes" {
+	if last := strings.Join(r.docker[len(r.docker)-1], " "); last != "volume rm --force hdf-site-a_claude" || strings.Join(r.docker[len(r.docker)-2], " ") != "compose -p hdf-site-a down --remove-orphans --volumes" {
 		t.Fatalf("docker calls: %v", r.docker)
 	}
 	if _, err := os.Stat(config.ProjectDir("site-a")); !os.IsNotExist(err) {

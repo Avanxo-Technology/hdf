@@ -48,7 +48,9 @@ type AgentSpec struct {
 
 type rawAgentCompose struct {
 	Services map[string]any `yaml:"services"`
+	Include  any            `yaml:"include"`
 	Volumes  map[string]any `yaml:"volumes"`
+	Networks map[string]any `yaml:"networks"`
 	Agent    struct {
 		Port        int               `yaml:"port"`
 		Environment map[string]string `yaml:"environment"`
@@ -95,8 +97,8 @@ func ReadAgentSpec(dir string) (AgentSpec, error) {
 		return fmt.Errorf("%s: %s", agentCompose, fmt.Sprintf(format, a...))
 	}
 	for name := range raw.Services {
-		if name == "agent" {
-			return spec, bad("the service agent is hdf's; declare what it needs under x-hdf-agent")
+		if name == "agent" || name == "prepare" {
+			return spec, bad("the service %s is hdf's; declare what the agent needs under x-hdf-agent", name)
 		}
 		if !serviceRE.MatchString(name) {
 			return spec, bad("service name %q: use lowercase letters, digits, dashes and underscores", name)
@@ -104,6 +106,21 @@ func ReadAgentSpec(dir string) (AgentSpec, error) {
 		spec.Services = append(spec.Services, name)
 	}
 	sort.Strings(spec.Services)
+	if raw.Include != nil {
+		return spec, bad("include is not supported: hdf reads the services, volumes and networks from this file only")
+	}
+	// Each environment has volumes and networks of its own, and hdf deletes
+	// them at the end: one with a fixed name would be shared.
+	for kind, set := range map[string]map[string]any{"volumes": raw.Volumes, "networks": raw.Networks} {
+		for name, v := range set {
+			m, _ := v.(map[string]any)
+			for _, k := range []string{"name", "external"} {
+				if _, ok := m[k]; ok {
+					return spec, bad("%s: %s has %s: it would be shared between environments; leave it out", kind, name, k)
+				}
+			}
+		}
+	}
 	a := raw.Agent
 	if a.Port < 0 || a.Port > 65535 {
 		return spec, bad("x-hdf-agent.port %d is not a port", a.Port)

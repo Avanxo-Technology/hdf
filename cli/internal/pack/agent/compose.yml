@@ -3,6 +3,10 @@
 # hdf/agent/compose.yml; the agent's tools in hdf/agent/Dockerfile.
 # Values that differ per machine (ports, paths) are in .devcontainer/.env,
 # which hdf writes and git ignores. Credentials stay outside the repository.
+#
+# hdf agent up and hdf agent run start this stack: each start is a new
+# environment with its own compose project, clone and volumes, which hdf
+# destroys at the end. They set the variables this file requires.
 name: hdf-{{.Name}}
 {{- if .Spec.HasCompose}}
 include:
@@ -20,7 +24,13 @@ services:
     # Dockerfile cannot replace them.
     user: "0:0"
     entrypoint: ["/usr/local/bin/hdf-entrypoint.sh"]
-    command: ["sleep", "infinity"]
+    # The container ends by itself after the longest time the profile allows
+    # (isolation.limits), also when hdf cannot stop it.
+    command: ["sleep", "${HDF_MAX_SECONDS:?start the agent with hdf agent up or hdf agent run}"]
+    mem_limit: ${HDF_LIMIT_MEMORY:?start the agent with hdf agent up or hdf agent run}
+    memswap_limit: ${HDF_LIMIT_MEMORY:?start the agent with hdf agent up or hdf agent run}
+    cpus: ${HDF_LIMIT_CPUS:?start the agent with hdf agent up or hdf agent run}
+    pids_limit: ${HDF_LIMIT_PROCESSES:?start the agent with hdf agent up or hdf agent run}
 {{- if .Spec.DependsOn}}
     depends_on: [{{join .Spec.DependsOn ", "}}]
 {{- end}}
@@ -35,6 +45,7 @@ services:
 {{- end}}
       HDF_INTERNAL_HOSTS: "{{join .Spec.Services " "}}"
       HDF_AGENT_ROLE: ${HDF_AGENT_ROLE:-generator}
+      HDF_ENVIRONMENT_ID: ${HDF_ENVIRONMENT_ID:-}
       HDF_APP_URL: http://localhost:${HDF_APP_PORT:-0}
       # The tracker's adapter (hdf task) and the hosts its firewall lets through.
       HDF_ADAPTERS_DIR: /opt/hdf/adapters
@@ -44,14 +55,14 @@ services:
       # The only site the agent's browser sends QA_BASIC_AUTH to (environments.qa.url).
       HDF_QA_ORIGIN: ${HDF_QA_ORIGIN:-}
     volumes:
-      # The agent's own clone (isolation.agent_workspace: own_clone), or the
-      # developer's checkout; hdf project init writes the path.
-      - ${HDF_WORKSPACE:?run hdf project init}:/workspace
+      # A clone made for this environment (isolation.agent_workspace:
+      # own_clone), or the developer's checkout.
+      - ${HDF_WORKSPACE:?start the agent with hdf agent up or hdf agent run}:/workspace
       # Git hooks run on the developer's machine: the agent must not write them.
-      - ${HDF_WORKSPACE:?run hdf project init}/.git/hooks:/workspace/.git/hooks:ro
-      # Activity and screenshots stay in the developer's checkout, where hdf
-      # watch and the specialist read them.
-      - ../.hdf:/workspace/.hdf
+      - ${HDF_WORKSPACE:?start the agent with hdf agent up or hdf agent run}/.git/hooks:/workspace/.git/hooks:ro
+      # Logs, activity and screenshots of this environment stay in the
+      # developer's checkout, where hdf watch and the specialist read them.
+      - ${HDF_OUTPUT:?start the agent with hdf agent up or hdf agent run}:/workspace/.hdf
       - ./base/hdf-entrypoint.sh:/usr/local/bin/hdf-entrypoint.sh:ro
       - ./base/base-allowlist.txt:/etc/hdf/base-allowlist.txt:ro
       # The profiles' hosts, generated on the developer's machine (hdf
@@ -67,6 +78,34 @@ services:
 {{- if .Spec.Port}}
     ports: ["127.0.0.1:${HDF_APP_PORT:?run hdf project init}:{{.Spec.Port}}"]
 {{- end}}
+  # Runs x-hdf-agent.prepare before the agent starts, without the firewall:
+  # it has none of the agent's keys and no Claude login.
+  prepare:
+    image: hdf-agent-{{.Name}}
+    profiles: [hdf-prepare]
+    user: agente
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${HDF_LIMIT_MEMORY:?start the agent with hdf agent up or hdf agent run}
+    cpus: ${HDF_LIMIT_CPUS:?start the agent with hdf agent up or hdf agent run}
+    pids_limit: ${HDF_LIMIT_PROCESSES:?start the agent with hdf agent up or hdf agent run}
+{{- if .Spec.Environment}}
+    environment:
+{{- range $k, $v := .Spec.Environment}}
+      {{$k}}: {{quote $v}}
+{{- end}}
+{{- end}}
+    volumes:
+      - ${HDF_WORKSPACE:?start the agent with hdf agent up or hdf agent run}:/workspace
+      # Git hooks run on the developer's machine.
+      - ${HDF_WORKSPACE:?start the agent with hdf agent up or hdf agent run}/.git/hooks:/workspace/.git/hooks:ro
+{{- range .Spec.Volumes}}
+      - {{.}}
+{{- end}}
 
 volumes:
-  claude: {}
+  # Only the Claude login outlives an environment (hdf agent login); hdf
+  # deletes everything else in this volume at each start and end.
+  claude:
+    name: hdf-{{.Name}}_claude
+    external: true

@@ -69,7 +69,7 @@ above it:
 | `workflow.states` | the tracker status of each HDF state |
 | `workflow.timezone` | dates in `hdf task show` and `hdf watch` |
 | `telemetry.sink`, `telemetry.marker` | where notes go (`<adapter>-internal-notes`) and their marker |
-| `isolation.*` | the agent's workspace, the role of the host's sessions, how the agent signs in to Claude, and the hosts it may reach (`network_allowlist`: [The agent's firewall](firewall.md)) |
+| `isolation.*` | the agent's workspace, the limits of an environment, the role of the host's sessions, how the agent signs in to Claude, and the hosts it may reach (`network_allowlist`: [The agent's firewall](firewall.md)) |
 | `hdf engine` (machine, not profile) | the container engine on this machine: the one in `PATH`, or the one chosen with `hdf engine use` (`HDF_ENGINE` for one shell) |
 | `repository.*` | the forge (`repository.forge`, default `github`), the agent's repository, branches and git author |
 
@@ -84,12 +84,14 @@ the state.
    TICKET`): description, criteria, DRIVE ratings and HP. `hdf task move
    --fn specialist ... TICKET ready` writes the note and moves the tracker
    status.
-2. `hdf agent run --task TICKET --handoff` starts the generator's container
-   and a headless session in it, with its log in `.hdf/runs/`. Its hooks
+2. `hdf agent run --task TICKET --handoff` creates an environment for the
+   generator and starts a headless session in it, with its log in
+   `.hdf/environments/<id>/runs/`. Its hooks
    brief Claude on the task and block every tool until a task is chosen.
 3. The generator works on a branch of its own clone, moves the task to
    `executing`, opens the pull request and leaves the task in `executing`.
-4. The handoff starts the evaluator, in its own container and context. It
+4. The handoff starts the evaluator, in a new environment, after the
+   generator's is destroyed. It
    moves the task to `evaluating`, checks the work and records `hdf task
    verdict --result pass|fail` with its findings. A pass moves the task to
    `awaiting_review`; on a fail the next run of the generator reads the
@@ -108,7 +110,7 @@ a release note (`plugins/hdf-tools/telemetry/EVENTS.md`).
 
 `hdf watch` shows the open tasks, their HDF steps and what each agent does,
 from the notes and from the activity the `hdf-tools` hooks write in
-`.hdf/activity/`.
+`.hdf/environments/<id>/activity/`.
 
 ## Trackers and adapters
 
@@ -140,8 +142,10 @@ See [Organization packs](org-packs.md).
 ## The agent container
 
 `hdf project init` writes the project's `.devcontainer/` and this machine's
-part of the agent's environment (clone, port, keys).
-`hdf agent up` starts it. In the container:
+part of the agent's setup (port, keys). `hdf agent up` and `hdf agent run`
+create a new environment each time, and hdf destroys it at the end
+([The agent's environments](https://github.com/Avanxo-Technology/hdf/blob/main/cli/README.md#the-agents-environments)).
+In the container:
 
 - the agent runs as the user `agente`, with no sudo and `no-new-privileges`;
 - a firewall, set by root at start, allows only Anthropic, the forge, the

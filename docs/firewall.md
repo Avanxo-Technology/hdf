@@ -76,5 +76,5 @@ the user `agente`, who has no sudo and runs with `no-new-privileges`, so it
 cannot change the firewall, the DNS or the list.
 
 `hdf agent up` runs the project's `prepare` command (`hdf/agent/compose.yml`)
-in a one-off container without the firewall, before the agent starts: use it
-to fetch dependencies from hosts the agent itself does not need.
+in a container without the firewall, the agent's keys or its Claude login,
+before the agent starts: use it to fetch dependencies from hosts the agent itself does not need.

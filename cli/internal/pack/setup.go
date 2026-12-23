@@ -17,6 +17,7 @@ import (
 
 	"github.com/Avanxo-Technology/hdf/cli/internal/config"
 	"github.com/Avanxo-Technology/hdf/cli/internal/engine"
+	"github.com/Avanxo-Technology/hdf/cli/internal/sys"
 	"github.com/Avanxo-Technology/hdf/cli/tracker"
 )
 
@@ -76,7 +77,7 @@ var claudeLogin = func(dir, project string) bool {
 	if err != nil {
 		return false
 	}
-	vol := "hdf-" + project + "_" + claudeVolume
+	vol := LoginVolume(project)
 	if exec.Command(e.Bin, "volume", "inspect", vol).Run() != nil {
 		return false
 	}
@@ -129,7 +130,8 @@ func profileName(dir string) string {
 // developer's checkout. git ignores it; the agent's own clone never has it.
 const hostSettings = ".claude/settings.local.json"
 
-// workspaceDir is where the agent's own clone of a project lives.
+// workspaceDir is where earlier versions of hdf kept one clone of the agent
+// per project. hdf project remove deletes it.
 func workspaceDir(name string) string { return filepath.Join(config.ProjectDir(name), "workspace") }
 
 // NotReady lists what keeps a project's agent environment from being ready.
@@ -146,9 +148,8 @@ func (e *NotReady) Error() string {
 }
 
 // Check reports whether the agent environment of the project in dir is
-// ready: the profile names the agent's branches, the agent has its keys, the
-// container mounts the workspace the profile asks for, and the host sessions
-// have the role the profile asks for. hdf project init runs it at the end and
+// ready: the profile names the agent's branches and limits, the agent has its
+// keys, and the host sessions have the role the profile asks for. hdf project init runs it at the end and
 // hdf agent up before it starts the container. It returns *NotReady when
 // something is missing.
 func Check(dir string) error {
@@ -266,14 +267,10 @@ func Check(dir string) error {
 			add(".devcontainer/.env has no HDF_APP_PORT for x-hdf-agent.port: run hdf project init")
 		}
 	}
-	ws := local.Values["HDF_WORKSPACE"]
-	switch {
-	case ws == "":
-		add(".devcontainer/.env has no HDF_WORKSPACE: run hdf project init")
-	case !isGitDir(ws):
-		add("the agent's workspace %s is not a git checkout: run hdf project init", ws)
-	case setup.AgentWorkspace == config.WorkspaceOwnClone && sameDir(ws, dir):
-		add("the profile asks for the agent's own clone (isolation.agent_workspace), but the agent uses this checkout: run hdf project init")
+	if setupOK {
+		if missing := setup.Limits.Missing(); len(missing) > 0 {
+			add("hdf/profile.yml: set isolation.limits (%s); an agent does not start without its limits (for example memory: 4g, cpus: 2, processes: 512, max_minutes: 120)", strings.Join(missing, ", "))
+		}
 	}
 
 	if setup.HostRole != "" {
@@ -291,31 +288,40 @@ func Check(dir string) error {
 	return nil
 }
 
-// workspace prepares the folder the agent works in and returns its path.
-// With own_clone it clones the developer's checkout once, then points origin
-// at the same remote, so the agent fetches and pushes on its own.
-func (g *Project) workspace(ctx context.Context, dir, name string, setup config.Setup) (string, error) {
-	if setup.AgentWorkspace != config.WorkspaceOwnClone {
-		return dir, nil
-	}
-	ws := workspaceDir(name)
-	if isGitDir(ws) {
-		g.say("workspace of the agent: %s (kept)", ws)
-		return ws, nil
-	}
+// CloneWorkspace clones the developer's checkout into ws for one agent
+// environment and points origin at the same remote, so the agent fetches and
+// pushes on its own.
+func CloneWorkspace(ctx context.Context, r sys.Runner, dir, ws string) error {
 	if err := os.MkdirAll(filepath.Dir(ws), 0o700); err != nil {
-		return "", err
+		return err
 	}
-	if _, err := g.git(ctx, dir, "clone", "--quiet", "--no-hardlinks", dir, ws); err != nil {
-		return "", fmt.Errorf("clone the agent's workspace: %w", err)
+	if _, err := r.Run(ctx, nil, "git", "-C", dir, "clone", "--quiet", "--no-hardlinks", dir, ws); err != nil {
+		return fmt.Errorf("clone the agent's workspace: %w", err)
 	}
-	if url, err := g.git(ctx, dir, "remote", "get-url", "origin"); err == nil && url != "" {
-		if _, err := g.git(ctx, ws, "remote", "set-url", "origin", url); err != nil {
-			return "", err
+	if url, err := r.Run(ctx, nil, "git", "-C", dir, "remote", "get-url", "origin"); err == nil && strings.TrimSpace(url) != "" {
+		if _, err := r.Run(ctx, nil, "git", "-C", ws, "remote", "set-url", "origin", strings.TrimSpace(url)); err != nil {
+			return err
 		}
 	}
-	g.say("workspace of the agent: %s (its own clone; it fetches from origin before work)", ws)
-	return ws, nil
+	// Where the clone began: commits the developer has not pushed are not the
+	// agent's work.
+	if _, err := r.Run(ctx, nil, "git", "-C", ws, "update-ref", "refs/remotes/hdf/start", "HEAD"); err != nil {
+		return err
+	}
+	if _, err := r.Run(ctx, nil, "git", "-C", ws, "fetch", "--quiet", "--no-tags", ".", "+refs/tags/*:refs/remotes/hdf/tags/*"); err != nil {
+		return err
+	}
+	// The container mounts this folder read-only.
+	return os.MkdirAll(filepath.Join(ws, ".git", "hooks"), 0o755)
+}
+
+// LoginVolume is the volume with the Claude login of a project's agent.
+func LoginVolume(project string) string { return "hdf-" + project + "_" + claudeVolume }
+
+// ForgeToken is the variable of the agent's forge token.
+func ForgeToken(forge string) (string, error) {
+	f, err := forgeOf(forge)
+	return f.TokenEnv, err
 }
 
 // setHostRole writes the role of Claude sessions on this machine into the
@@ -392,13 +398,4 @@ func (g *Project) unsavedWork(ctx context.Context, ws string) string {
 func isGitDir(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, ".git"))
 	return err == nil
-}
-
-func sameDir(a, b string) bool {
-	ra, err1 := filepath.EvalSymlinks(a)
-	rb, err2 := filepath.EvalSymlinks(b)
-	if err1 != nil || err2 != nil {
-		return filepath.Clean(a) == filepath.Clean(b)
-	}
-	return ra == rb
 }

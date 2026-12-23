@@ -12,24 +12,44 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Avanxo-Technology/hdf/cli/internal/agentenv"
 	"github.com/Avanxo-Technology/hdf/cli/internal/config"
 	"github.com/Avanxo-Technology/hdf/cli/internal/notes"
+	"github.com/Avanxo-Technology/hdf/cli/internal/pack"
 	"github.com/Avanxo-Technology/hdf/cli/internal/task"
 )
 
 // agentStack is the project's agent stack as `hdf agent run` uses it. Tests
 // replace it.
 type agentStack interface {
-	// Up is the `hdf agent up` path with the agent in role.
-	Up(ctx context.Context, role string) error
-	// Compose runs a compose command with HDF_AGENT_ROLE=role and returns
-	// its standard output.
-	Compose(ctx context.Context, role string, args ...string) (string, error)
+	// Up creates a new environment with the agent in role.
+	Up(ctx context.Context, role, ticket string, attempt int) error
+	// Abort destroys the environment before its session started; it
+	// returns why.
+	Abort(ctx context.Context, why error) error
+	// Compose runs a compose command in the environment and returns its
+	// standard output.
+	Compose(ctx context.Context, args ...string) (string, error)
+	// Seed loads the project's test data into the environment.
+	Seed(ctx context.Context, args ...string) error
+	// Started records the session's log; Supervise then hands the
+	// environment to a background process that destroys it at the end.
+	Started(log string) error
+	Supervise() error
+	// Current is the environment, and Ended its end (nil while it exists).
+	Current() *agentenv.Env
+	Problem(id string) string
+	Ended(id string) (*agentenv.Ended, error)
+	// Merged asks the forge whether the pull request of branch is merged
+	// into base.
+	Merged(ctx context.Context, branch, base string) (bool, error)
+	// HostPath shows a path of the container's .hdf folder on this machine.
+	HostPath(env *agentenv.Env, path string) string
 }
 
-// runsDir holds the logs of the sessions `hdf agent run` starts. It is the
-// developer's .hdf/ folder, mounted in the container: the logs outlive the
-// container, and the specialist reads them on the host.
+// runsDir holds the log of the session `hdf agent run` starts. It is in the
+// environment's output folder (agentenv.Env.Output), which outlives the
+// container: the specialist reads the log on the host.
 const runsDir = "/workspace/.hdf/runs"
 
 // startScript starts one headless session and records its state next to
@@ -49,15 +69,6 @@ if [ "$s" = exit ]; then echo "exit $v"
 elif kill -0 "$v" 2>/dev/null; then echo running
 else echo gone; fi`
 
-// runningScript prints the log of each session started by hdf agent run that
-// still runs.
-const runningScript = `for f in ` + runsDir + `/*.status; do
-  [ -f "$f" ] || continue
-  read -r s p <"$f" || continue
-  [ "$s" = running ] && kill -0 "$p" 2>/dev/null && echo "${f%.status}"
-done
-true`
-
 var ticketRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
 // agentRun is `hdf agent run`: it starts the Generator or the Evaluator of a
@@ -70,8 +81,10 @@ type agentRun struct {
 	Stack   agentStack
 	Tasks   *task.Service
 	Setup   config.Setup
-	// Dir is the developer's checkout, which shows the log path on the host.
-	Dir   string
+	// Dir is the developer's checkout.
+	Dir string
+	// Seed loads the project's test data into each environment.
+	Seed  bool
 	Now   func() time.Time
 	Every time.Duration // how often the handoff checks the Generator
 	// For a task marked --needs-qa: how often the handoff checks the merge
@@ -134,21 +147,24 @@ func (r *agentRun) Run(ctx context.Context) error {
 	if r.Setup.AgentPermissionMode == "" {
 		return fmt.Errorf("the profile has no isolation.agent_permission_mode, the permission mode of the sessions hdf agent run starts: set it in hdf/profile.yml to one of %s", strings.Join(config.PermissionModes, ", "))
 	}
-	log, err := r.start(ctx, r.Role)
+	env, err := r.start(ctx, r.Role)
 	if err != nil || !r.Handoff {
 		return err
 	}
 	r.say("waiting for the generator to end (Ctrl-C stops the wait; the generator goes on)")
-	code, err := r.wait(ctx, log)
+	end, err := r.wait(ctx, env)
 	if err != nil {
 		return err
+	}
+	if len(end.Saved) > 0 {
+		r.say("the generator had work it did not push: saved in %s", r.Stack.HostPath(env, "/workspace/.hdf/unpushed"))
 	}
 	l, err := r.Tasks.Load(ctx, r.Ticket)
 	if err != nil {
 		return err
 	}
-	if code != 0 {
-		r.say("the generator ended with exit code %d; %s is in %s. The evaluator does not start: read the log.", code, r.Ticket, stateText(l.State))
+	if end.Reason != agentenv.Completed || end.Exit != 0 {
+		r.say("the generator ended (%s); %s is in %s. The evaluator does not start: read the log.", endText(end), r.Ticket, stateText(l.State))
 		return nil
 	}
 	if err := fits("evaluator", l.State); err != nil {
@@ -156,7 +172,7 @@ func (r *agentRun) Run(ctx context.Context) error {
 		return nil
 	}
 	if l.State.NeedsQA {
-		if err := r.waitQA(ctx); err != nil {
+		if err := r.waitQA(ctx, end.Branch); err != nil {
 			r.say("%v", err)
 			r.say("start the evaluator when QA has the work: hdf agent run --role evaluator --task %s", r.Ticket)
 			return nil
@@ -183,14 +199,14 @@ exit 0`
 
 // checkQA tells whether the Evaluator can open QA from its container, so a
 // run is not spent finding out. It says what to fix when it cannot.
-func (r *agentRun) checkQA(ctx context.Context, role string, needsQA bool) error {
+func (r *agentRun) checkQA(ctx context.Context, needsQA bool) error {
 	if r.Setup.QAOrigin == "" {
 		if needsQA {
 			return fmt.Errorf("%s needs QA, but the profile has no environments.qa.url", r.Ticket)
 		}
 		return nil
 	}
-	out, err := r.Stack.Compose(ctx, role, "exec", "-T", "-u", "agente", "agent", "sh", "-c", qaCheckScript)
+	out, err := r.Stack.Compose(ctx, "exec", "-T", "-u", "agente", "agent", "sh", "-c", qaCheckScript)
 	if err != nil {
 		return fmt.Errorf("cannot check QA from the agent container: %w", err)
 	}
@@ -226,8 +242,8 @@ const qaSettle = 5 * time.Minute
 
 // waitQA waits until the generator's pull request is merged into the QA
 // branch (a person merges it), then for the deploy: QASettle, and QA must
-// answer. The generator's branch is the one its clone is on.
-func (r *agentRun) waitQA(ctx context.Context) error {
+// answer. branch is the one the generator's clone was on at its end.
+func (r *agentRun) waitQA(ctx context.Context, branch string) error {
 	qa := r.Setup.QABranches
 	if len(qa) != 1 || qa[0] == "REQUIRED" || strings.ContainsAny(qa[0], "*?[") {
 		return fmt.Errorf("%s needs QA, but repository.branches.qa does not name one branch: the evaluator does not start", r.Ticket)
@@ -235,20 +251,16 @@ func (r *agentRun) waitQA(ctx context.Context) error {
 	if r.Setup.QAOrigin == "" {
 		return fmt.Errorf("%s needs QA, but the profile has no environments.qa.url: the evaluator does not start", r.Ticket)
 	}
-	branch, err := r.agent(ctx, "generator", "git", "branch", "--show-current")
-	if err != nil {
-		return fmt.Errorf("read the generator's branch: %w", err)
-	}
 	if branch == "" || branch == qa[0] {
-		return fmt.Errorf("the generator's clone is on %q, not on a work branch: find its pull request by hand", branch)
+		return fmt.Errorf("the generator's clone was on %q, not on a work branch: find its pull request by hand", branch)
 	}
 	r.say("%s needs QA: waiting for the pull request of %s to be merged into %s (a person merges it; Ctrl-C stops the wait)", r.Ticket, branch, qa[0])
 	for {
-		n, err := r.agent(ctx, "generator", "gh", "pr", "list", "--head", branch, "--base", qa[0], "--state", "merged", "--json", "number", "--jq", "length")
+		merged, err := r.Stack.Merged(ctx, branch, qa[0])
 		if err != nil {
 			return fmt.Errorf("ask the forge whether %s is merged into %s: %w", branch, qa[0], err)
 		}
-		if n != "" && n != "0" {
+		if merged {
 			break
 		}
 		if err := sleep(ctx, r.QAEvery); err != nil {
@@ -298,47 +310,42 @@ func httpStatus(ctx context.Context, url string) (int, error) {
 	return resp.StatusCode, nil
 }
 
-// start checks the task, brings the container up with role, updates the
-// agent's clone, chooses the task and starts the session. It returns the
-// session's log in the container.
-func (r *agentRun) start(ctx context.Context, role string) (string, error) {
+// start checks the task, creates an environment with the agent in role and
+// starts the session in it. When it fails, the environment is destroyed.
+func (r *agentRun) start(ctx context.Context, role string) (*agentenv.Env, error) {
 	l, err := r.Tasks.Load(ctx, r.Ticket)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if err := fits(role, l.State); err != nil {
-		return "", fmt.Errorf("%s: %w", r.Ticket, err)
+		return nil, fmt.Errorf("%s: %w", r.Ticket, err)
 	}
-	// A new container would stop a session that still runs.
-	if out, err := r.Stack.Compose(ctx, role, "exec", "-T", "-u", "agente", "agent", "sh", "-c", runningScript); err == nil {
-		if logs := strings.Fields(out); len(logs) > 0 {
-			return "", fmt.Errorf("an agent session still runs in the container (log %s): wait for it to end", r.hostPath(logs[0]))
-		}
+	if err := r.Stack.Up(ctx, role, r.Ticket, l.State.Attempt); err != nil {
+		return nil, err
 	}
-	// Each session gets a new container: the entrypoint reads the role, the
-	// firewall's hosts and the agent's keys only when the container starts.
-	if cur, err := r.Stack.Compose(ctx, role, "exec", "-T", "agent", "cat", "/etc/hdf/role"); err == nil {
-		if cur = strings.TrimSpace(cur); cur != role {
-			r.say("the agent container runs as %s: starting it again as %s", cur, role)
-		} else {
-			r.say("starting the agent container again, with the current firewall and keys")
-		}
-		if _, err := r.Stack.Compose(ctx, role, "rm", "--stop", "--force", "agent"); err != nil {
-			return "", fmt.Errorf("remove the %s container: %w", cur, err)
-		}
+	env := r.Stack.Current()
+	log, err := r.session(ctx, role, l.State)
+	if err != nil {
+		return nil, r.Stack.Abort(ctx, err)
 	}
-	if err := r.Stack.Up(ctx, role); err != nil {
-		return "", err
-	}
-	got, err := r.Stack.Compose(ctx, role, "exec", "-T", "agent", "sh", "-c", `printf '%s %s\n' "$HDF_AGENT_ROLE" "$(cat /etc/hdf/role)"`)
+	r.say("the %s works on %s (permission mode %s).", role, r.Ticket, r.Setup.AgentPermissionMode)
+	r.say("log: %s", r.Stack.HostPath(env, log))
+	return env, nil
+}
+
+// session prepares the new environment for the task, starts the agent's
+// session and hands the environment to its supervisor. It returns the
+// session's log in the container.
+func (r *agentRun) session(ctx context.Context, role string, state notes.Task) (string, error) {
+	got, err := r.Stack.Compose(ctx, "exec", "-T", "agent", "sh", "-c", `printf '%s %s\n' "$HDF_AGENT_ROLE" "$(cat /etc/hdf/role)"`)
 	if err != nil {
 		return "", fmt.Errorf("read the agent's role: %w", err)
 	}
 	if want := role + " " + role; strings.TrimSpace(got) != want {
-		return "", fmt.Errorf("the agent container runs with HDF_AGENT_ROLE and /etc/hdf/role %q, not %s: run hdf agent down, then try again", strings.TrimSpace(got), role)
+		return "", fmt.Errorf("the agent container runs with HDF_AGENT_ROLE and /etc/hdf/role %q, not %s", strings.TrimSpace(got), role)
 	}
 	if role == "evaluator" {
-		if err := r.checkQA(ctx, role, l.State.NeedsQA); err != nil {
+		if err := r.checkQA(ctx, state.NeedsQA); err != nil {
 			if !r.SkipQACheck {
 				return "", fmt.Errorf("%w\nThe evaluator does not start. Fix it and run again, or run with --skip-qa-check: the evaluator then blocks the task with qa_no_access for the criteria it cannot check in QA", err)
 			}
@@ -346,38 +353,47 @@ func (r *agentRun) start(ctx context.Context, role string) (string, error) {
 			r.say("--skip-qa-check: the evaluator starts; it blocks the task with qa_no_access for the criteria it cannot check in QA")
 		}
 	}
-	if err := r.updateClone(ctx, role); err != nil {
+	if err := r.updateClone(ctx); err != nil {
 		return "", err
 	}
-	if _, err := r.agent(ctx, role, "hdf", "task", "use", r.Ticket); err != nil {
+	if r.Seed {
+		if err := r.Stack.Seed(ctx); err != nil {
+			return "", err
+		}
+	} else if pack.HasSeed(r.Dir) {
+		r.say("the project's services start without test data: --seed loads it")
+	}
+	if _, err := r.agent(ctx, "hdf", "task", "use", r.Ticket); err != nil {
 		return "", fmt.Errorf("choose %s in the container: %w", r.Ticket, err)
 	}
 	log := path.Join(runsDir, fmt.Sprintf("%s-%s-%s.log", r.Ticket, role, r.Now().UTC().Format("20060102T150405Z")))
-	if _, err := r.Stack.Compose(ctx, role, "exec", "-d", "-u", "agente", "-w", "/workspace", "agent",
+	if _, err := r.Stack.Compose(ctx, "exec", "-d", "-u", "agente", "-w", "/workspace", "agent",
 		"sh", "-c", startScript, "hdf-run", log, prompt(role, r.Ticket), r.Setup.AgentPermissionMode); err != nil {
 		return "", fmt.Errorf("start the %s: %w", role, err)
 	}
-	r.say("the %s works on %s (permission mode %s).", role, r.Ticket, r.Setup.AgentPermissionMode)
-	r.say("log: %s", r.hostPath(log))
-	return log, nil
+	if err := r.Stack.Started(log); err != nil {
+		return "", err
+	}
+	return log, r.Stack.Supervise()
 }
 
 // agent runs a command in the container as agente, in /workspace.
-func (r *agentRun) agent(ctx context.Context, role string, args ...string) (string, error) {
-	out, err := r.Stack.Compose(ctx, role, append([]string{"exec", "-T", "-u", "agente", "-w", "/workspace", "agent"}, args...)...)
+func (r *agentRun) agent(ctx context.Context, args ...string) (string, error) {
+	out, err := r.Stack.Compose(ctx, append([]string{"exec", "-T", "-u", "agente", "-w", "/workspace", "agent"}, args...)...)
 	return strings.TrimSpace(out), err
 }
 
-// updateClone brings the agent's own clone to its base branch (baseBranch):
-// fetch, then fast-forward. It stops when the clone holds work that exists
-// nowhere else. Git runs in the container, with the agent's credentials.
-func (r *agentRun) updateClone(ctx context.Context, role string) error {
+// updateClone puts the environment's new clone on its base branch
+// (baseBranch) as origin has it, and drops the local branch that came from
+// the developer's checkout. Git runs in the container, with the agent's
+// credentials.
+func (r *agentRun) updateClone(ctx context.Context) error {
 	if r.Setup.AgentWorkspace != config.WorkspaceOwnClone {
 		r.say("the agent works in your checkout (isolation.agent_workspace: %s): hdf does not update it", r.Setup.AgentWorkspace)
 		return nil
 	}
 	git := func(args ...string) (string, error) {
-		out, err := r.agent(ctx, role, append([]string{"git"}, args...)...)
+		out, err := r.agent(ctx, append([]string{"git"}, args...)...)
 		if err != nil {
 			return "", fmt.Errorf("the agent's clone: git %s: %w", strings.Join(args, " "), err)
 		}
@@ -390,26 +406,20 @@ func (r *agentRun) updateClone(ctx context.Context, role string) error {
 	if err != nil {
 		return err
 	}
-	// .hdf/ is the developer's folder, mounted in the clone: not the agent's work.
-	var found []string
-	if out, err := git("status", "--porcelain", "--", ".", ":(exclude).hdf"); err != nil {
-		return err
-	} else if out != "" {
-		found = append(found, "uncommitted changes")
-	}
-	if out, err := git("log", "--oneline", "--branches", "--not", "--remotes"); err != nil {
-		return err
-	} else if out != "" {
-		found = append(found, "commits that are on no remote branch")
-	}
-	if len(found) > 0 {
-		return fmt.Errorf("the agent's clone (%s) has %s: the agent's work is not pushed. Open hdf agent shell to see it, push it or drop it, then try again", workspaceText(r.Setup), strings.Join(found, " and "))
-	}
-	if _, err := git("switch", "--quiet", base); err != nil {
+	if _, err := git("switch", "--quiet", "--force-create", base, "origin/"+base); err != nil {
 		return err
 	}
-	if _, err := git("merge", "--ff-only", "--quiet", "origin/"+base); err != nil {
+	local, err := git("for-each-ref", "--format=%(refname:short)", "refs/heads")
+	if err != nil {
 		return err
+	}
+	for _, b := range strings.Fields(local) {
+		if b == base {
+			continue
+		}
+		if _, err := git("branch", "--quiet", "-D", b); err != nil {
+			return err
+		}
 	}
 	r.say("the agent's clone is on %s (%s), up to date with origin", base, source)
 	return nil
@@ -447,39 +457,37 @@ func (r *agentRun) baseBranch(git func(...string) (string, error)) (branch, sour
 	return branch, "origin/HEAD, the remote's default branch", nil
 }
 
-// wait waits for the session of log to end and returns its exit code.
-func (r *agentRun) wait(ctx context.Context, log string) (int, error) {
+// wait waits until the environment is destroyed and returns its end.
+func (r *agentRun) wait(ctx context.Context, env *agentenv.Env) (*agentenv.Ended, error) {
+	said := ""
 	for {
-		out, err := r.Stack.Compose(ctx, "generator", "exec", "-T", "-u", "agente", "agent", "sh", "-c", statusScript, "hdf-status", log)
-		if err != nil {
-			return 0, fmt.Errorf("read the generator's state (log %s): %w", r.hostPath(log), err)
+		end, err := r.Stack.Ended(env.ID)
+		if end != nil || err != nil {
+			return end, err
 		}
-		s := strings.TrimSpace(out)
-		switch {
-		case strings.HasPrefix(s, "exit "):
-			code, err := strconv.Atoi(strings.TrimPrefix(s, "exit "))
-			if err != nil {
-				return 0, fmt.Errorf("the generator's state %q", s)
-			}
-			return code, nil
-		case s == "gone" || s == "missing":
-			return 0, fmt.Errorf("the generator stopped without an exit code (the container stopped?): read %s", r.hostPath(log))
+		if p := r.Stack.Problem(env.ID); p != "" && p != said {
+			said = p
+			r.say("the environment %s is not destroyed yet, and hdf tries again: %s", env.ID, p)
 		}
-		select {
-		case <-ctx.Done():
-			return 0, fmt.Errorf("stopped waiting; the generator goes on (log %s)", r.hostPath(log))
-		case <-time.After(r.Every):
+		if sleep(ctx, r.Every) != nil {
+			return nil, fmt.Errorf("stopped waiting; the generator goes on (environment %s)", env.ID)
 		}
 	}
 }
 
-// hostPath shows a path of runsDir as the developer sees it.
-func (r *agentRun) hostPath(log string) string {
-	rel := strings.TrimPrefix(log, "/workspace/")
-	if r.Dir == "" || r.Dir == "." {
-		return rel
+// endText says how a session ended.
+func endText(end *agentenv.Ended) string {
+	switch end.Reason {
+	case agentenv.Completed:
+		return fmt.Sprintf("exit code %d", end.Exit)
+	case agentenv.TimeLimit:
+		return "it reached the time limit, isolation.limits.max_minutes"
+	case agentenv.Stopped:
+		return "stopped with hdf agent down"
+	case agentenv.Gone:
+		return "its container stopped without an exit code"
 	}
-	return path.Join(r.Dir, rel)
+	return end.Reason
 }
 
 // fits says whether a task in state t lets the role start.
@@ -527,13 +535,6 @@ func stateText(t notes.Task) string {
 	return t.State
 }
 
-func workspaceText(s config.Setup) string {
-	if s.Name != "" {
-		return "~/.config/hdf/projects/" + s.Name + "/workspace"
-	}
-	return "the agent's workspace"
-}
-
 // prompt is the first message of a headless session of role.
 func prompt(role, ticket string) string {
 	if role == "evaluator" {
@@ -554,5 +555,6 @@ When you cannot evaluate, say why and stop. Then stop.`, ticket)
    From ready, move it there: hdf task move executing.
 3. Do the work the task's plan and acceptance criteria describe, within the HDF rules, on an authorized test branch. On rework, fix what the last evaluation or review found.
 4. Push the branch and open or update its pull request. Leave the task in executing: the evaluator moves it to evaluating.
-When you cannot go on, move the task to blocked: hdf task move blocked --reason <code> --note "<what is missing>". Then stop.`, ticket)
+When you cannot go on, move the task to blocked: hdf task move blocked --reason <code> --note "<what is missing>". Then stop.
+This environment is new and hdf destroys it when you stop: commit and push the work to keep, also when the task is blocked. On rework, start from the branch you pushed before.`, ticket)
 }
